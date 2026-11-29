@@ -5,8 +5,10 @@
 import re
 
 # Claude models that reject sampling parameters such as ``temperature``.
+# Fable and Mythos only count when ``claude-`` starts the model name, so that
+# derivatives such as ``qwythos-9b-claude-mythos-5`` keep ``temperature``.
 _NO_TEMPERATURE_RE = re.compile(
-    r"opus-4[-.][7-9]|opus-[5-9]|claude-fable|claude-mythos"
+    r"opus-4[-.][7-9]|opus-[5-9]|(?<![a-z0-9-])claude-(?:fable|mythos)"
     r"|sonnet-[5-9]|haiku-[5-9]"
 )
 

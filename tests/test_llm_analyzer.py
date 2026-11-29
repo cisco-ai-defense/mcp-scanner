@@ -502,7 +502,13 @@ class TestLLMAnalyzer:
 
 
 @pytest.mark.parametrize(
-    "model", ["openai/fable-gpt-4o", "openai/gpt-4o", "ollama/mythos-7b"]
+    "model",
+    [
+        "openai/fable-gpt-4o",
+        "openai/gpt-4o",
+        "ollama/mythos-7b",
+        "ollama_chat/pdurlej/qwythos-9b-claude-mythos-5-1m",
+    ],
 )
 def test_supports_temperature_for_non_claude_models(model):
     """Only Claude model ids lose `temperature`; a name like `fable` must not."""
