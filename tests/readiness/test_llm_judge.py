@@ -23,9 +23,7 @@ class TestReadinessLLMJudgeRequestShape:
     @pytest.mark.asyncio
     @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
     async def test_run_evaluation_applies_gpt5_constraints(self, mock_completion):
-        mock_completion.return_value = _mock_llm_response(
-            {"readiness_analysis": {}}
-        )
+        mock_completion.return_value = _mock_llm_response({"readiness_analysis": {}})
         judge = ReadinessLLMJudge(
             model="openai/gpt-5.6-terra",
             api_key="test-key",
@@ -77,9 +75,7 @@ class TestReadinessLLMJudgeUnreadableResponse:
 
     @pytest.mark.asyncio
     @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
-    async def test_unparseable_response_is_not_reported_as_clean(
-        self, mock_completion
-    ):
+    async def test_unparseable_response_is_not_reported_as_clean(self, mock_completion):
         mock_completion.return_value = _mock_text_response("I cannot evaluate this.")
         judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
 
@@ -120,10 +116,33 @@ class TestReadinessLLMJudgeUnreadableResponse:
 
     @pytest.mark.asyncio
     @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
-    async def test_only_unrelated_object_is_infrastructure_error(
-        self, mock_completion
-    ):
+    async def test_only_unrelated_object_is_infrastructure_error(self, mock_completion):
         mock_completion.return_value = _mock_text_response('Tool: {"name": "x"} done')
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert len(findings) == 1
+        assert findings[0].analyzer == "READINESS-LLM"
+        assert findings[0].details["error_kind"] == "transient"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"error": "x"},
+            {},
+            [],
+            [1],
+            {"readiness_analysis": None},
+            {"readiness_analysis": []},
+        ],
+    )
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_direct_json_without_analysis_is_not_reported_as_clean(
+        self, mock_completion, body
+    ):
+        mock_completion.return_value = _mock_llm_response(body)
         judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
 
         findings = await judge.analyze({"name": "demo_tool"})

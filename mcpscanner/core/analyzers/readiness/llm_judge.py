@@ -285,16 +285,25 @@ class ReadinessLLMJudge:
             elif "```" in content:
                 content = content.split("```")[1].split("```")[0]
 
-            return json.loads(content.strip())
-        except json.JSONDecodeError as e:
+            data = json.loads(content.strip())
+        except json.JSONDecodeError:
+            data = None
+
+        if not self._holds_analysis(data):
             # The model may have wrapped the JSON object in prose
-            embedded = self._extract_embedded_json(content)
-            if embedded is not None:
-                return embedded
-            self.logger.warning(
-                "Failed to parse LLM response as JSON: %s", type(e).__name__
-            )
+            data = self._extract_embedded_json(content)
+
+        if data is None:
+            self.logger.warning("LLM response holds no readiness analysis")
             return {_UNPARSEABLE_KEY: "Failed to parse LLM response", "raw": content}
+        return data
+
+    @staticmethod
+    def _holds_analysis(data: Any) -> bool:
+        """Whether decoded JSON is an object with a readiness analysis object."""
+        return isinstance(data, dict) and isinstance(
+            data.get("readiness_analysis"), dict
+        )
 
     @staticmethod
     def _extract_embedded_json(content: str) -> Optional[Dict[str, Any]]:
@@ -302,7 +311,7 @@ class ReadinessLLMJudge:
 
         Unrelated objects in the surrounding prose (or nested objects inside a
         truncated response) are skipped; only an object with a top-level
-        ``readiness_analysis`` key is accepted.
+        ``readiness_analysis`` object is accepted.
         """
         decoder = json.JSONDecoder()
         start = content.find("{")
@@ -311,7 +320,7 @@ class ReadinessLLMJudge:
                 data, _ = decoder.raw_decode(content, start)
             except json.JSONDecodeError:
                 data = None
-            if isinstance(data, dict) and "readiness_analysis" in data:
+            if ReadinessLLMJudge._holds_analysis(data):
                 return data
             start = content.find("{", start + 1)
         return None
