@@ -60,12 +60,16 @@ def leaky(path: str) -> str:
             self.analyzed_functions = []
             return [finding]
 
-        with patch.object(
-            BehavioralCodeAnalyzer, "analyze", fake_analyze
-        ), patch.dict(
-            os.environ,
-            {"MCP_SCANNER_LLM_API_KEY": "test-key", "MCP_SCANNER_LLM_PROVIDER": "openai"},
-            clear=False,
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_SCANNER_LLM_API_KEY": "test-key",
+                    "MCP_SCANNER_LLM_PROVIDER": "openai",
+                },
+                clear=False,
+            ),
         ):
             test_args = [
                 "mcp-scanner",
@@ -101,6 +105,7 @@ async def test_raw_cli_excludes_vulnerability_only_tools(capsys):
         temp_path = f.name
 
     try:
+
         async def fake_analyze(self, content, context):
             self.analyzed_functions = []
             return [
@@ -117,12 +122,16 @@ async def test_raw_cli_excludes_vulnerability_only_tools(capsys):
                 )
             ]
 
-        with patch.object(
-            BehavioralCodeAnalyzer, "analyze", fake_analyze
-        ), patch.dict(
-            os.environ,
-            {"MCP_SCANNER_LLM_API_KEY": "test-key", "MCP_SCANNER_LLM_PROVIDER": "openai"},
-            clear=False,
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_SCANNER_LLM_API_KEY": "test-key",
+                    "MCP_SCANNER_LLM_PROVIDER": "openai",
+                },
+                clear=False,
+            ),
         ):
             test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
             with restore_mcpscanner_logging():
@@ -164,6 +173,94 @@ async def test_behavioral_cli_exits_nonzero_when_analysis_failed(
             self.analysis_errors = analysis_errors
             self.analyzed_functions = []
             return []
+
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_SCANNER_LLM_API_KEY": "test-key",
+                    "MCP_SCANNER_LLM_PROVIDER": "openai",
+                },
+                clear=False,
+            ),
+        ):
+            test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
+            with restore_mcpscanner_logging():
+                with patch("sys.argv", test_args):
+                    with pytest.raises(SystemExit) as excinfo:
+                        await main()
+
+        assert excinfo.value.code == 1
+        captured = capsys.readouterr()
+        assert "could not be completed reliably" in captured.err
+        assert captured.out.strip() == ""
+    finally:
+        os.unlink(temp_path)
+
+
+def _unknown_finding(name: str, path: str) -> SecurityFinding:
+    """The record BehavioralCodeAnalyzer synthesises for an errored function."""
+    return SecurityFinding(
+        severity="UNKNOWN",
+        summary="Alignment check did not complete; finding is inconclusive",
+        threat_category="",
+        analyzer="Behavioral",
+        details={
+            "function_name": name,
+            "decorator_type": "mcp.tool",
+            "line_number": 1,
+            "source_file": path,
+            "no_findings": False,
+            "analysis_status": "errored",
+        },
+    )
+
+
+def _safe_finding(name: str, path: str) -> SecurityFinding:
+    return SecurityFinding(
+        severity="SAFE",
+        summary="No behavioral mismatches detected",
+        threat_category="",
+        analyzer="Behavioral",
+        details={
+            "function_name": name,
+            "decorator_type": "mcp.tool",
+            "line_number": 1,
+            "source_file": path,
+            "no_findings": True,
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_safe_function", [False, True])
+async def test_behavioral_cli_exits_nonzero_when_only_unknown_findings(
+    capsys, with_safe_function
+):
+    """Every failed alignment yields an UNKNOWN finding, so ``findings`` is not
+    empty; the CLI later drops UNKNOWN rows. That must still be a scan error,
+    not ``[]`` (or only SAFE rows) with exit code 0."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    try:
+
+        async def fake_analyze(self, content, context):
+            self.alignment_orchestrator = MagicMock()
+            self.alignment_orchestrator.get_statistics.return_value = {
+                "skipped_error": 2
+            }
+            self.analysis_errors = 0
+            self.analyzed_functions = []
+            found = [
+                _unknown_finding("fetch", temp_path),
+                _unknown_finding("store", temp_path),
+            ]
+            if with_safe_function:
+                found.append(_safe_finding("ping", temp_path))
+            return found
 
         with (
             patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
