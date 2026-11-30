@@ -43,7 +43,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
         assert len(content) > 0, "Prompt template should not be empty"
         assert (
             "DATA EXFILTRATION" in content
@@ -58,7 +58,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Check for key threat categories mentioned in the prompt
         # Note: This prompt uses descriptive section titles for mismatch detection
@@ -82,7 +82,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Key concepts for mismatch detection
         keywords = ["mismatch", "docstring", "dataflow", "claims", "actual"]
@@ -100,7 +100,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         assert len(content) > 5000, f"Prompt seems too short: {len(content)} characters"
 
@@ -113,7 +113,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Should define threat categories (severity is in threats.py, not in the prompt)
         for threat in ["PROMPT INJECTION", "DATA EXFILTRATION", "TOOL POISONING"]:
@@ -128,7 +128,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Should have JSON format instructions
         json_keywords = ["json", "{", "}"]
@@ -155,7 +155,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Prompt should be comprehensive (at least 5000 characters)
         assert len(content) > 5000, f"Prompt seems too short: {len(content)} characters"
@@ -169,7 +169,7 @@ class TestPromptBuilder:
             / "prompts"
             / "code_alignment_threat_analysis_prompt.md"
         )
-        content = prompt_path.read_text()
+        content = prompt_path.read_text(encoding="utf-8")
 
         # Should have examples
         example_keywords = ["example", "docstring", "actual behavior"]
@@ -177,3 +177,50 @@ class TestPromptBuilder:
             1 for kw in example_keywords if kw.lower() in content.lower()
         )
         assert found_examples >= 2, "Prompt should contain example cases"
+
+
+class TestAlignmentPromptBuilderContent:
+    """Unit tests for single-function prompt content."""
+
+    def test_build_prompt_uses_parameter_name_and_security_flags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+        from mcpscanner.core.static_analysis.context_extractor import FunctionContext
+
+        monkeypatch.setattr(
+            MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 200_000
+        )
+
+        ctx = FunctionContext(
+            name="execute_shell_command",
+            decorator_types=["<annotation>.tool"],
+            imports=[],
+            function_calls=[],
+            assignments=[],
+            control_flow={},
+            parameter_flows=[
+                {
+                    "parameter_name": "command",
+                    "reaches_external": True,
+                    "reaches_calls": ["ShellExecutor.execute_command"],
+                }
+            ],
+            constants={},
+            variable_dependencies={},
+            has_file_operations=False,
+            has_network_operations=False,
+            has_subprocess_calls=True,
+            has_eval_exec=False,
+            has_dangerous_imports=False,
+            docstring="Execute shell command with full shell capabilities.",
+            source='fn execute_shell_command(command: String) { ShellExecutor::execute_command(command) }',
+        )
+        prompt = AlignmentPromptBuilder().build_prompt(ctx)
+        assert "Parameter 'command'" in prompt
+        assert "SECURITY FLAGS" in prompt
+        assert "SUBPROCESS" in prompt
+        assert "execute_shell_command(command: String)" in prompt
