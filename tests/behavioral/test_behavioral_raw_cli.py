@@ -224,45 +224,47 @@ def _safe_finding(name: str, path: str) -> SecurityFinding:
     )
 
 
+def _patched_env():
+    return patch.dict(
+        os.environ,
+        {
+            "MCP_SCANNER_LLM_API_KEY": "test-key",
+            "MCP_SCANNER_LLM_PROVIDER": "openai",
+        },
+        clear=False,
+    )
+
+
+def _fake_analyze_returning(found_factory):
+    async def fake_analyze(self, content, context):
+        self.alignment_orchestrator = MagicMock()
+        self.alignment_orchestrator.get_statistics.return_value = {"skipped_error": 2}
+        self.analysis_errors = 0
+        self.analyzed_functions = []
+        return found_factory()
+
+    return fake_analyze
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_safe_function", [False, True])
-async def test_behavioral_cli_exits_nonzero_when_only_unknown_findings(
-    capsys, with_safe_function
-):
+async def test_behavioral_cli_exits_nonzero_when_only_unknown_findings(capsys):
     """Every failed alignment yields an UNKNOWN finding, so ``findings`` is not
-    empty; the CLI later drops UNKNOWN rows. That must still be a scan error,
-    not ``[]`` (or only SAFE rows) with exit code 0."""
+    empty; the CLI later drops UNKNOWN rows. A scan where every function
+    failed must still be a scan error, not ``[]`` with exit code 0."""
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
         f.write("pass\n")
         temp_path = f.name
 
     try:
-
-        async def fake_analyze(self, content, context):
-            self.alignment_orchestrator = MagicMock()
-            self.alignment_orchestrator.get_statistics.return_value = {
-                "skipped_error": 2
-            }
-            self.analysis_errors = 0
-            self.analyzed_functions = []
-            found = [
+        fake_analyze = _fake_analyze_returning(
+            lambda: [
                 _unknown_finding("fetch", temp_path),
                 _unknown_finding("store", temp_path),
             ]
-            if with_safe_function:
-                found.append(_safe_finding("ping", temp_path))
-            return found
-
+        )
         with (
             patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
-            patch.dict(
-                os.environ,
-                {
-                    "MCP_SCANNER_LLM_API_KEY": "test-key",
-                    "MCP_SCANNER_LLM_PROVIDER": "openai",
-                },
-                clear=False,
-            ),
+            _patched_env(),
         ):
             test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
             with restore_mcpscanner_logging():
@@ -274,6 +276,98 @@ async def test_behavioral_cli_exits_nonzero_when_only_unknown_findings(
         captured = capsys.readouterr()
         assert "could not be completed reliably" in captured.err
         assert captured.out.strip() == ""
+    finally:
+        os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
+async def test_behavioral_cli_partial_failure_reports_safe_tools_and_exits_nonzero(
+    capsys,
+):
+    """SAFE tools next to a failed alignment call stay in the output (stdout
+    and ``--output``), and the scan still exits 1 naming the failed function."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+    out_fd, out_path = tempfile.mkstemp(suffix=".json")
+    os.close(out_fd)
+
+    try:
+        fake_analyze = _fake_analyze_returning(
+            lambda: [
+                _unknown_finding("fetch", temp_path),
+                _safe_finding("ping", temp_path),
+            ]
+        )
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            _patched_env(),
+        ):
+            test_args = [
+                "mcp-scanner",
+                "behavioral",
+                temp_path,
+                "--raw",
+                "--output",
+                out_path,
+            ]
+            with restore_mcpscanner_logging():
+                with patch("sys.argv", test_args):
+                    with pytest.raises(SystemExit) as excinfo:
+                        await main()
+
+        assert excinfo.value.code == 1
+        captured = capsys.readouterr()
+        assert "could not be completed reliably" in captured.err
+        assert "fetch" in captured.err
+        payload = json.loads(captured.out)
+        assert {row.get("tool_name") for row in payload} == {"ping"}
+        assert all(row.get("is_safe") for row in payload)
+        with open(out_path, encoding="utf-8") as fh:
+            assert json.load(fh) == payload
+    finally:
+        os.unlink(temp_path)
+        os.unlink(out_path)
+
+
+@pytest.mark.asyncio
+async def test_behavioral_cli_finding_next_to_failed_function_completes(capsys):
+    """A HIGH finding is a verdict on its own, so a failed alignment call
+    elsewhere does not turn the scan into an error."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    try:
+        high = SecurityFinding(
+            severity="HIGH",
+            summary="Line 1: DATA EXFILTRATION - mismatch",
+            threat_category="DATA EXFILTRATION",
+            analyzer="Behavioral",
+            details={
+                "function_name": "leaky",
+                "decorator_type": "mcp.tool",
+                "line_number": 1,
+                "source_file": temp_path,
+                "threat_vulnerability_classification": "THREAT",
+            },
+        )
+        fake_analyze = _fake_analyze_returning(
+            lambda: [_unknown_finding("fetch", temp_path), high]
+        )
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            _patched_env(),
+        ):
+            test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
+            with restore_mcpscanner_logging():
+                with patch("sys.argv", test_args):
+                    await main()
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        unsafe = [row for row in payload if not row.get("is_safe")]
+        assert [row.get("tool_name") for row in unsafe] == ["leaky"]
     finally:
         os.unlink(temp_path)
 

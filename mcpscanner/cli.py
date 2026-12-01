@@ -1291,6 +1291,7 @@ def _static_scan_label(args: argparse.Namespace) -> str:
 
 async def main():
     """Main entry point for the script."""
+    behavioral_incomplete_functions: List[str] = []
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -2558,22 +2559,25 @@ async def main():
 
             # Functions whose alignment check errored come back as synthetic
             # UNKNOWN findings, which are not a verdict and are dropped from
-            # the output below. Judge the scan on the remaining findings, and
-            # treat a scan that surfaced nothing but UNKNOWN / SAFE rows while
-            # some functions errored as failed too.
+            # the output below. Judge the scan on the remaining findings.
             conclusive_findings = [
                 f
                 for f in findings
                 if (getattr(f, "severity", "") or "").upper() != "UNKNOWN"
             ]
-            inconclusive = len(findings) - len(conclusive_findings)
+            errored_functions = sorted(
+                {
+                    str((getattr(f, "details", None) or {}).get("function_name"))
+                    for f in findings
+                    if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
+                }
+            )
             has_verdict = any(
                 (getattr(f, "severity", "") or "").upper() != "SAFE"
                 for f in conclusive_findings
             )
-            if analysis_scan_status(analyzer, conclusive_findings) == "error" or (
-                inconclusive and not has_verdict
-            ):
+            if analysis_scan_status(analyzer, conclusive_findings) == "error":
+                # Nothing conclusive was analysed at all.
                 print(
                     "Scan Error: behavioral scan could not be completed "
                     "reliably: analysis failed and no conclusive finding remains "
@@ -2582,6 +2586,11 @@ async def main():
                     file=sys.stderr,
                 )
                 sys.exit(1)
+            if errored_functions and not has_verdict:
+                # Some functions are SAFE but others were never analysed:
+                # report the completed tools, then exit 1 after the output
+                # is written so CI does not read the scan as clean.
+                behavioral_incomplete_functions = errored_functions
 
             # Build a result entry for every analyzed MCP tool — including
             # tools with no findings (is_safe=True). This ensures the scan
@@ -3163,6 +3172,16 @@ async def main():
         else:
             results_dict = {"server_url": server_label, "scan_results": results}
             display_results(results_dict, detailed=args.detailed)
+
+    if behavioral_incomplete_functions:
+        print(
+            "Scan Error: behavioral scan could not be completed reliably: "
+            "alignment check failed for "
+            + ", ".join(behavioral_incomplete_functions)
+            + " (see log); the other tools are reported above",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def cli_entry_point():
