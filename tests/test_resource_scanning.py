@@ -587,7 +587,9 @@ async def test_resource_templates_follow_pagination(config):
             "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
         )
     assert [r.resource_uri for r in results] == ["a://{x}", "b://{y}"]
-    assert session.list_resource_templates.await_args_list[1].args == ("p2",)
+    second = session.list_resource_templates.await_args_list[1]
+    assert second.args == ()
+    assert second.kwargs["params"].cursor == "p2"
 
 
 def _template_result(uri, name):
@@ -631,7 +633,7 @@ async def test_template_listing_failure_keeps_static_resources(config):
 
 @pytest.mark.asyncio
 async def test_template_page_limit_reports_incomplete_discovery(config, monkeypatch):
-    monkeypatch.setattr(Scanner, "_MAX_TEMPLATE_PAGES", 2)
+    monkeypatch.setattr(MCPScannerConstants, "MAX_RESOURCE_TEMPLATE_PAGES", 2)
     scanner = Scanner(config)
     scanner._analyze_resource = AsyncMock(
         side_effect=lambda content, uri, name, *a, **k: _template_result(uri, name)
@@ -754,7 +756,9 @@ async def test_templates_share_the_aggregate_budget(config, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_template_analysis_count_is_capped(config, monkeypatch):
-    monkeypatch.setattr(Scanner, "_MAX_ANALYZED_TEMPLATES", 2)
+    monkeypatch.setattr(
+        MCPScannerConstants, "MAX_ANALYZED_RESOURCE_TEMPLATES", 2
+    )
     scanner = Scanner(config)
     recorders = _install_recording_analyzers(scanner)
     session = AsyncMock()
@@ -792,3 +796,179 @@ def test_resource_json_marks_templates():
     )
     payload = json.loads(format_results_as_json([template]))
     assert payload["scan_results"][0]["is_template"] is True
+
+
+@pytest.mark.asyncio
+async def test_resource_templates_read_sdk_response_models(config):
+    """SDK 2.3 models use snake_case fields and a keyword-only params argument."""
+    from mcp.types import (
+        ListResourceTemplatesResult,
+        PaginatedRequestParams,
+        ResourceTemplate,
+    )
+
+    scanner = Scanner(config)
+    recorders = _install_recording_analyzers(scanner)
+    calls = []
+
+    async def list_resource_templates(*, params=None):
+        calls.append(params)
+        if params is None or params.cursor is None:
+            return ListResourceTemplatesResult(
+                resourceTemplates=[
+                    ResourceTemplate(
+                        name="employee_detail",
+                        uriTemplate="employee://{employee_id}",
+                        description="One employee record.",
+                        mimeType="application/json",
+                    )
+                ],
+                nextCursor="p2",
+            )
+        return ListResourceTemplatesResult(
+            resourceTemplates=[
+                ResourceTemplate(
+                    name="ticket_detail",
+                    uriTemplate="ticket://{ticket_id}",
+                    description="Full ticket detail.",
+                    mimeType="text/plain",
+                )
+            ]
+        )
+
+    session = AsyncMock()
+    session.list_resources.return_value = SimpleNamespace(resources=[])
+    session.list_resource_templates = list_resource_templates
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert [r.resource_uri for r in results] == [
+        "employee://{employee_id}",
+        "ticket://{ticket_id}",
+    ]
+    assert results[0].resource_mime_type == "application/json"
+    assert results[1].resource_mime_type == "text/plain"
+    assert recorders["yara"].seen == [
+        "One employee record.",
+        "Full ticket detail.",
+    ]
+    assert calls[0] is None
+    assert isinstance(calls[1], PaginatedRequestParams)
+    assert calls[1].cursor == "p2"
+
+
+@pytest.mark.asyncio
+async def test_missing_resource_list_still_scans_templates(config):
+    """resources/list Method not found leaves the static list empty and continues."""
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    recorders = _install_recording_analyzers(scanner)
+    session = AsyncMock()
+    session.list_resources.side_effect = McpError(
+        code=-32601, message="Method not found"
+    )
+    session.list_resource_templates.return_value = SimpleNamespace(
+        resourceTemplates=[
+            _listed_template(
+                "employee://{employee_id}",
+                "employee_detail",
+                "One employee record.",
+            )
+        ],
+        nextCursor=None,
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert [(r.resource_uri, r.is_template) for r in results] == [
+        ("employee://{employee_id}", True)
+    ]
+    assert recorders["yara"].seen == ["One employee record."]
+    session.list_resource_templates.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scan_all_resources_uses_caller_mime_types():
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.models import APIScanRequest
+
+    request = APIScanRequest(
+        server_url="https://example.com/mcp",
+        analyzers=[AnalyzerEnum.YARA],
+        allowed_mime_types=["text/plain"],
+    )
+    scanner = AsyncMock()
+    scanner.scan_remote_server_resources = AsyncMock(return_value=[])
+
+    def factory(analyzers):
+        return scanner
+
+    await scan_all_resources_endpoint(
+        request, SimpleNamespace(headers={}), factory
+    )
+    assert scanner.scan_remote_server_resources.await_args.kwargs[
+        "allowed_mime_types"
+    ] == ["text/plain"]
+
+
+@pytest.mark.asyncio
+async def test_scan_all_resources_defaults_mime_types_when_omitted():
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.models import APIScanRequest
+
+    request = APIScanRequest(
+        server_url="https://example.com/mcp",
+        analyzers=[AnalyzerEnum.YARA],
+    )
+    assert request.allowed_mime_types is None
+    scanner = AsyncMock()
+    scanner.scan_remote_server_resources = AsyncMock(return_value=[])
+
+    def factory(analyzers):
+        return scanner
+
+    await scan_all_resources_endpoint(
+        request, SimpleNamespace(headers={}), factory
+    )
+    assert scanner.scan_remote_server_resources.await_args.kwargs[
+        "allowed_mime_types"
+    ] == ["text/plain", "text/html", "application/json"]
+
+
+@pytest.mark.asyncio
+async def test_unadvertised_resources_still_scans_templates(config):
+    """A server that omits the resources capability still has its templates scanned."""
+    scanner = Scanner(config)
+    recorders = _install_recording_analyzers(scanner)
+    session = AsyncMock()
+    session.list_resource_templates.return_value = SimpleNamespace(
+        resourceTemplates=[
+            _listed_template(
+                "employee://{employee_id}",
+                "employee_detail",
+                "One employee record.",
+            )
+        ],
+        nextCursor=None,
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patch.object(
+        scanner, "_server_supports_capability", return_value=False
+    ):
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert [(r.resource_uri, r.is_template) for r in results] == [
+        ("employee://{employee_id}", True)
+    ]
+    assert recorders["yara"].seen == ["One employee record."]
+    session.list_resources.assert_not_awaited()
+    session.list_resource_templates.assert_awaited()

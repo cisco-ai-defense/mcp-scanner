@@ -189,6 +189,14 @@ class MCPScannerConstants:
     MAX_PROMPT_RESOURCE_AGGREGATE_CHARS: int = int(
         os.getenv("MCP_SCANNER_MAX_PROMPT_RESOURCE_AGGREGATE_CHARS", "1000000")
     )
+    # Resource-template discovery. Same kind of budget as the body caps
+    # above, overridable without a scanner Config change.
+    MAX_RESOURCE_TEMPLATE_PAGES: int = int(
+        os.getenv("MCP_SCANNER_MAX_RESOURCE_TEMPLATE_PAGES", "50")
+    )
+    MAX_ANALYZED_RESOURCE_TEMPLATES: int = int(
+        os.getenv("MCP_SCANNER_MAX_ANALYZED_RESOURCE_TEMPLATES", "100")
+    )
     MCP_CONTENT_READ_TIMEOUT_SECONDS: float = float(
         os.getenv("MCP_SCANNER_MCP_CONTENT_READ_TIMEOUT_SECONDS", "30")
     )

@@ -35,7 +35,11 @@ from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client, create_mcp_http_client
-from mcp.types import Tool as MCPTool, Prompt as MCPPrompt
+from mcp.types import (
+    PaginatedRequestParams,
+    Prompt as MCPPrompt,
+    Tool as MCPTool,
+)
 from mcp import StdioServerParameters
 
 try:
@@ -414,6 +418,21 @@ class Scanner:
         return getattr(resource, "mime_type", None) or getattr(
             resource, "mimeType", None
         )
+
+    @staticmethod
+    def _sdk_field(obj: Any, name: str, alias: str) -> Any:
+        """Read a model field, then its wire alias, then a dict key.
+
+        MCP 2.x models expose ``name`` (for example ``uri_template``).
+        Older objects and test doubles keep the wire alias.
+        """
+        if isinstance(obj, dict):
+            if name in obj:
+                return obj[name]
+            return obj.get(alias)
+        if hasattr(obj, name):
+            return getattr(obj, name)
+        return getattr(obj, alias, None)
 
     @classmethod
     def _resource_mime_is_allowed(
@@ -3677,9 +3696,6 @@ class Scanner:
             resource_text=error.excerpt,
         )
 
-    _MAX_TEMPLATE_PAGES = 50
-    _MAX_ANALYZED_TEMPLATES = 100
-
     _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
 
     async def _list_resource_templates(
@@ -3696,13 +3712,19 @@ class Scanner:
         templates: List[Any] = []
         cursor: Optional[str] = None
         seen_cursors: set = set()
+        page_limit = MCPScannerConstants.MAX_RESOURCE_TEMPLATE_PAGES
         try:
-            for _ in range(self._MAX_TEMPLATE_PAGES):
-                page = await session.list_resource_templates(cursor)
-                listed = getattr(page, "resourceTemplates", None)
+            for _ in range(page_limit):
+                # SDK 2.3 takes keyword-only params. A positional cursor
+                # raises TypeError before the request is sent.
+                params = PaginatedRequestParams(cursor=cursor) if cursor else None
+                page = await session.list_resource_templates(params=params)
+                listed = self._sdk_field(
+                    page, "resource_templates", "resourceTemplates"
+                )
                 if isinstance(listed, list):
                     templates.extend(listed)
-                cursor = getattr(page, "nextCursor", None)
+                cursor = self._sdk_field(page, "next_cursor", "nextCursor")
                 if not isinstance(cursor, str) or not cursor:
                     return templates, None
                 if cursor in seen_cursors:
@@ -3734,12 +3756,12 @@ class Scanner:
             return templates, e
         logger.warning(
             f"Stopped listing resource templates on '{server_url}' after "
-            f"{self._MAX_TEMPLATE_PAGES} pages"
+            f"{page_limit} pages"
         )
         return templates, CoverageLimitExceeded(
             "resource template page limit reached",
-            observed=self._MAX_TEMPLATE_PAGES + 1,
-            limit=self._MAX_TEMPLATE_PAGES,
+            observed=page_limit + 1,
+            limit=page_limit,
         )
 
     def _template_discovery_failure_result(
@@ -3784,9 +3806,10 @@ class Scanner:
         is analyzed as the template's content.
 
         Descriptions draw on the same aggregate budget as resource bodies
-        (``remaining``), and at most ``_MAX_ANALYZED_TEMPLATES`` are
-        analyzed. Templates past either limit are still listed, with a
-        coverage-limit result and no analyzer calls.
+        (``remaining``), and at most
+        ``MAX_ANALYZED_RESOURCE_TEMPLATES`` are analyzed. Templates past
+        either limit are still listed, with a coverage-limit result and
+        no analyzer calls.
         """
         aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
         if remaining is None:
@@ -3797,13 +3820,15 @@ class Scanner:
             session, server_url
         )
         for template in templates:
-            uri_template = str(getattr(template, "uriTemplate", "") or "")
+            uri_template = str(
+                self._sdk_field(template, "uri_template", "uriTemplate") or ""
+            )
             if not uri_template:
                 continue
             name = getattr(template, "name", None) or ""
             description = getattr(template, "description", None) or ""
             mime = (
-                self._normalize_mime_type(getattr(template, "mimeType", None))
+                self._normalize_mime_type(self._advertised_resource_mime(template))
                 or "unknown"
             )
             limit_error: Optional[CoverageLimitExceeded] = None
@@ -3813,11 +3838,11 @@ class Scanner:
                         "resource scan aggregate budget exhausted",
                         limit=aggregate_limit,
                     )
-                elif analyzed >= self._MAX_ANALYZED_TEMPLATES:
+                elif analyzed >= MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES:
                     limit_error = CoverageLimitExceeded(
                         "resource template count limit reached",
                         observed=analyzed + 1,
-                        limit=self._MAX_ANALYZED_TEMPLATES,
+                        limit=MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES,
                     )
                 else:
                     bounded, limit_error = self._apply_body_budget(
@@ -3937,31 +3962,37 @@ class Scanner:
                 tenant_id=tenant_id,
             )
 
-            # Capability gate: if the InitializeResult didn't advertise
-            # resources support, don't bother calling list_resources — many
-            # real servers return HTTP 404 for the unsupported method which
-            # the MCP SDK relabels as "Session terminated".
+            # Skip resources/list when the server did not advertise it.
+            # Many servers answer that call with HTTP 404, which the SDK
+            # relabels as "Session terminated". Template discovery still
+            # runs: a missing static list is not an empty scan.
+            resource_list = None
             if self._server_supports_capability(session, "resources") is False:
                 logger.info(
-                    f"Server '{server_url}' did not advertise resources capability; skipping resource scan"
+                    "Server '%s' did not advertise resources; "
+                    "scanning resource templates",
+                    server_url,
                 )
-                return []
-
-            # List all resources
-            try:
-                resource_list = await session.list_resources()
-            except McpError as e:
-                if self._is_missing_capability_error(e):
+            else:
+                try:
+                    resource_list = await session.list_resources()
+                except McpError as e:
+                    if not self._is_missing_capability_error(e):
+                        raise
                     logger.warning(
-                        f"Server '{server_url}' does not expose resources: {e}"
+                        "Server '%s' does not expose resources (%s); "
+                        "scanning resource templates",
+                        server_url,
+                        type(e).__name__,
                     )
-                    return []
-                raise
 
             results = []
             aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
             remaining = aggregate_limit
-            for resource in resource_list.resources:
+            static_resources = (
+                [] if resource_list is None else resource_list.resources
+            )
+            for resource in static_resources:
                 resource_mime = self._advertised_resource_mime(resource)
                 if remaining <= 0:
                     results.append(

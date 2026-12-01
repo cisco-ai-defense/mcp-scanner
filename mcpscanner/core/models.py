@@ -352,6 +352,15 @@ class APIScanRequest(BaseModel):
         None,
         description="Tenant ID for hybrid proxy relay routing (x-aid-tenant-id).",
     )
+    allowed_mime_types: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "MIME types to analyze for resource scans. Omit to use the "
+            "server default (text/plain, text/html, application/json). "
+            "An empty list scans no MIME type. Tool, prompt, and "
+            "instruction scans ignore this field."
+        ),
+    )
 
     @field_validator("analyzers")
     @classmethod

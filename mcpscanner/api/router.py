@@ -878,8 +878,14 @@ async def scan_all_resources_endpoint(
             elif request.auth.custom_headers:
                 auth = Auth.custom(request.auth.custom_headers)
 
-        # Default allowed MIME types
-        allowed_mime_types = list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
+        # Caller list wins. None means the server default, which includes
+        # application/json. An empty list stays empty.
+        if request.allowed_mime_types is None:
+            allowed_mime_types = list(
+                MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES
+            )
+        else:
+            allowed_mime_types = list(request.allowed_mime_types)
 
         results = await scanner.scan_remote_server_resources(
             server_url=request.server_url,
