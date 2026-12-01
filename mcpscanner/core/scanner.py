@@ -438,7 +438,14 @@ class Scanner:
     def _resource_mime_is_allowed(
         cls, effective_mime: str, allowed_mime_types: List[str]
     ) -> bool:
-        """Whether a resolved MIME type may be analyzed."""
+        """Whether a resolved MIME type may be analyzed.
+
+        An empty allow list rejects every type, including a missing one.
+        A non-empty list still accepts a missing or unknown type, because
+        the body read may supply the real type.
+        """
+        if not allowed_mime_types:
+            return False
         mime = cls._normalize_mime_type(effective_mime)
         if not mime or mime == "unknown":
             return True
@@ -3798,6 +3805,9 @@ class Scanner:
         analyzers: List[AnalyzerEnum],
         http_headers: Optional[dict] = None,
         remaining: Optional[int] = None,
+        allowed_mime_types: Optional[List[str]] = None,
+        *,
+        quiet_discovery_failure: bool = False,
     ) -> List[ResourceScanResult]:
         """Scan the advertised metadata of each resource template.
 
@@ -3831,6 +3841,21 @@ class Scanner:
                 self._normalize_mime_type(self._advertised_resource_mime(template))
                 or "unknown"
             )
+            if not self._resource_mime_is_allowed(
+                mime, allowed_mime_types or []
+            ):
+                results.append(
+                    ResourceScanResult(
+                        resource_uri=uri_template,
+                        resource_name=name,
+                        resource_mime_type=mime,
+                        status="skipped",
+                        analyzers=[],
+                        findings=[],
+                        is_template=True,
+                    )
+                )
+                continue
             limit_error: Optional[CoverageLimitExceeded] = None
             if description.strip():
                 if remaining <= 0:
@@ -3904,7 +3929,14 @@ class Scanner:
                 )
             analyzed += 1
             results.append(result)
-        if discovery_error is not None:
+        # No advertised resources used to be an empty scan. A template
+        # probe that fails before listing any template stays empty. A
+        # failure after a page was collected is still reported.
+        if discovery_error is not None and not (
+            quiet_discovery_failure
+            and not templates
+            and not isinstance(discovery_error, CoverageLimitExceeded)
+        ):
             results.append(self._template_discovery_failure_result(discovery_error))
         return results
 
@@ -3967,7 +3999,10 @@ class Scanner:
             # relabels as "Session terminated". Template discovery still
             # runs: a missing static list is not an empty scan.
             resource_list = None
-            if self._server_supports_capability(session, "resources") is False:
+            resources_advertised = (
+                self._server_supports_capability(session, "resources") is not False
+            )
+            if not resources_advertised:
                 logger.info(
                     "Server '%s' did not advertise resources; "
                     "scanning resource templates",
@@ -4011,7 +4046,7 @@ class Scanner:
                 # the effective type for this early decision, so the result
                 # reports that value rather than the raw advertisement.
                 listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-                if resource_mime and not self._resource_mime_is_allowed(
+                if not self._resource_mime_is_allowed(
                     listed_mime, allowed_mime_types
                 ):
                     logger.info(
@@ -4193,7 +4228,15 @@ class Scanner:
 
             results.extend(
                 await self._scan_resource_templates(
-                    session, server_url, analyzers, http_headers, remaining
+                    session,
+                    server_url,
+                    analyzers,
+                    http_headers,
+                    remaining,
+                    allowed_mime_types,
+                    quiet_discovery_failure=(
+                        resource_list is None and not resources_advertised
+                    ),
                 )
             )
 
@@ -4309,7 +4352,7 @@ class Scanner:
             # Check if MIME type is allowed. The normalized list MIME is
             # the effective type for this early decision.
             listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-            if resource_mime and not self._resource_mime_is_allowed(
+            if not self._resource_mime_is_allowed(
                 listed_mime, allowed_mime_types
             ):
                 logger.info(

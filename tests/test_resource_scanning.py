@@ -542,7 +542,7 @@ async def test_resource_templates_are_listed_after_static_resources(config):
         resourceTemplates=[
             _listed_template("employee://{employee_id}", "employee_detail", "One employee record."),
             _listed_template("ticket://{ticket_id}", "ticket_detail", "Full ticket detail."),
-            _listed_template("policy://{name}", "policy_text", "", mime="text/plain"),
+            _listed_template("policy://{name}", "policy_text", "Policy body.", mime="text/plain"),
         ],
         nextCursor=None,
     )
@@ -560,12 +560,13 @@ async def test_resource_templates_are_listed_after_static_resources(config):
         ("ticket://{ticket_id}", True),
         ("policy://{name}", True),
     ]
-    employee = results[1]
-    assert employee.status == "completed"
-    assert employee.resource_name == "employee_detail"
-    assert employee.resource_mime_type == "application/json"
-    assert recorders["yara"].seen == ["helpdesk", "One employee record.", "Full ticket detail."]
-    assert results[3].status == "skipped"
+    assert results[1].status == "skipped"
+    assert results[1].resource_mime_type == "application/json"
+    assert results[2].status == "skipped"
+    policy = results[3]
+    assert policy.status == "completed"
+    assert policy.resource_mime_type == "text/plain"
+    assert recorders["yara"].seen == ["helpdesk", "Policy body."]
     session.read_resource.assert_awaited_once_with("config://server-info")
 
 
@@ -736,7 +737,14 @@ async def test_templates_share_the_aggregate_budget(config, monkeypatch):
     )
     session.read_resource.return_value = _read_body("hello", "text/plain")
     session.list_resource_templates.return_value = SimpleNamespace(
-        resourceTemplates=[_listed_template("ticket://{ticket_id}", "ticket_detail", "Full ticket detail.")],
+        resourceTemplates=[
+            _listed_template(
+                "ticket://{ticket_id}",
+                "ticket_detail",
+                "Full ticket detail.",
+                mime="text/plain",
+            )
+        ],
         nextCursor=None,
     )
     patches = _patch_resource_session(scanner, session)
@@ -972,3 +980,134 @@ async def test_unadvertised_resources_still_scans_templates(config):
     assert recorders["yara"].seen == ["One employee record."]
     session.list_resources.assert_not_awaited()
     session.list_resource_templates.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unadvertised_resources_ignore_template_probe_failure(config):
+    """A failed template probe with no listed templates stays an empty scan."""
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.list_resource_templates.side_effect = McpError(
+        code=-32603, message="Internal error"
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patch.object(
+        scanner, "_server_supports_capability", return_value=False
+    ):
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert results == []
+    session.list_resources.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_mime_allow_list_skips_unknown_and_templates(config):
+    scanner = Scanner(config)
+    recorders = _install_recording_analyzers(scanner)
+    session = AsyncMock()
+    session.list_resources.return_value = SimpleNamespace(
+        resources=[
+            _listed_resource("config://server-info", "text/plain"),
+            SimpleNamespace(uri="note://x", name="note", description="", mimeType=None),
+        ]
+    )
+    session.list_resource_templates.return_value = SimpleNamespace(
+        resourceTemplates=[
+            _listed_template(
+                "employee://{employee_id}",
+                "employee_detail",
+                "One employee record.",
+            )
+        ],
+        nextCursor=None,
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp",
+            analyzers=[AnalyzerEnum.YARA],
+            allowed_mime_types=[],
+        )
+
+    assert [r.status for r in results] == ["skipped", "skipped", "skipped"]
+    assert recorders["yara"].seen == []
+    session.read_resource.assert_not_awaited()
+
+
+def test_empty_mime_allow_list_rejects_unknown():
+    assert Scanner._resource_mime_is_allowed("unknown", []) is False
+    assert Scanner._resource_mime_is_allowed("text/plain", ["text/plain"]) is True
+    assert Scanner._resource_mime_is_allowed("unknown", ["text/plain"]) is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_template_mime_stays_analyzed(config):
+    scanner = Scanner(config)
+    recorders = _install_recording_analyzers(scanner)
+    session = AsyncMock()
+    session.list_resources.return_value = SimpleNamespace(resources=[])
+    session.list_resource_templates.return_value = SimpleNamespace(
+        resourceTemplates=[
+            _listed_template(
+                "note://{id}", "note", "A note.", mime=None
+            )
+        ],
+        nextCursor=None,
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp",
+            analyzers=[AnalyzerEnum.YARA],
+            allowed_mime_types=["text/plain"],
+        )
+
+    assert results[0].status == "completed"
+    assert results[0].resource_mime_type == "unknown"
+    assert recorders["yara"].seen == ["A note."]
+
+
+@pytest.mark.asyncio
+async def test_unadvertised_resources_ignore_missing_template_method(config):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.list_resource_templates.side_effect = AttributeError(
+        "list_resource_templates"
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patch.object(
+        scanner, "_server_supports_capability", return_value=False
+    ):
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert results == []
+    session.list_resources.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_resource_list_still_reports_template_failure(config):
+    """Method not found on resources/list does not hide a template-list error."""
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.list_resources.side_effect = McpError(
+        code=-32601, message="Method not found"
+    )
+    session.list_resource_templates.side_effect = McpError(
+        code=-32603, message="Internal error"
+    )
+    patches = _patch_resource_session(scanner, session)
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert [r.resource_uri for r in results] == ["resources/templates/list"]
+    assert results[0].status == "failed"
