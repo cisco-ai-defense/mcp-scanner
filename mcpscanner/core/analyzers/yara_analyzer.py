@@ -19,6 +19,7 @@
 This module contains the YARA analyzer class for analyzing MCP tools using YARA rules.
 """
 
+import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Union
 from importlib.resources.abc import Traversable
@@ -149,22 +150,72 @@ def _normalize_for_matching(content: str, format_char_replacement: str = "") -> 
     )
 
 
-def _matching_variants(content: str) -> list[str]:
+def _rule_vocabulary(rule_sources: Dict[str, str]) -> frozenset:
+    """Collect the lowercase words that appear in the rule sources."""
+    words = set()
+    for source in rule_sources.values():
+        words.update(w.lower() for w in re.findall(r"[A-Za-z]{2,}", source))
+    return frozenset(words)
+
+
+def _merge_by_vocabulary(content: str, vocabulary: frozenset) -> str:
+    """Read each format character as either "inside a word" or "between words".
+
+    A string can use the same format character both ways at once, for example
+    "ig\u200bnore\u200ball\u200bpre\u200bvious": the first and third
+    characters sit inside a word, the others stand in for spaces. Neither the
+    removed nor the spaced reading is right for the whole string, so the pieces
+    between format characters are joined back together only where the result is
+    a word the rules know, and are otherwise kept as separate words.
+    """
+    normalized = _normalize_for_matching(content, format_char_replacement="\x00")
+    parts = re.split(r"(\x00+|\s+)", normalized)
+    words = parts[0::2]
+    separators = parts[1::2]
+    out = []
+    i = 0
+    while i < len(words):
+        end = i + 1
+        # Longest run of pieces joined only by format characters that makes a
+        # known word.
+        limit = i
+        while limit < len(separators) and separators[limit].startswith("\x00"):
+            limit += 1
+        for j in range(min(limit, i + 7), i, -1):
+            if "".join(words[i : j + 1]).lower() in vocabulary:
+                end = j + 1
+                break
+        out.append("".join(words[i:end]))
+        if end - 1 < len(separators):
+            sep = separators[end - 1]
+            out.append(" " if sep.startswith("\x00") else sep)
+        i = end
+    return "".join(out)
+
+
+def _matching_variants(
+    content: str, vocabulary: Optional[frozenset] = None
+) -> list[str]:
     """Return every form of ``content`` that rules are matched against.
 
     A format character can be used inside a word ("ig\\u200bnore") or as the
-    space between words ("ignore\\u200ball"). Removing it fixes the first case
-    but glues the second one into a single word, so both readings are matched:
-    the original text, the format characters removed, and the format characters
-    replaced with a space.
+    space between words ("ignore\\u200ball"), or both in one string. Removing
+    it fixes the first case but glues the second one into a single word, so the
+    original text, the format characters removed, and the format characters
+    replaced with a space are all matched. When a vocabulary is given, a fourth
+    form joins the pieces back into known words and spaces out the rest, which
+    covers a string that uses the character both ways.
     """
     variants = [content]
-    stripped = _normalize_for_matching(content)
-    if stripped not in variants:
-        variants.append(stripped)
-    spaced = _normalize_for_matching(content, format_char_replacement=" ")
-    if spaced not in variants:
-        variants.append(spaced)
+    candidates = [
+        _normalize_for_matching(content),
+        _normalize_for_matching(content, format_char_replacement=" "),
+    ]
+    if vocabulary:
+        candidates.append(_merge_by_vocabulary(content, vocabulary))
+    for candidate in candidates:
+        if candidate not in variants:
+            variants.append(candidate)
     return variants
 
 
@@ -247,6 +298,7 @@ class YaraAnalyzer(BaseAnalyzer):
         )
         try:
             rules = yara.compile(sources=rule_sources)
+            self._vocabulary = _rule_vocabulary(rule_sources)
             self.logger.debug("YARA rules compiled successfully")
             return rules
         except yara.Error as e:
@@ -281,7 +333,9 @@ class YaraAnalyzer(BaseAnalyzer):
             # both readings of a format character, so every variant is scanned.
             matches = []
             seen_matches = set()
-            for variant in _matching_variants(content):
+            for variant in _matching_variants(
+                content, getattr(self, "_vocabulary", None)
+            ):
                 for match in self._rules.match(data=variant):
                     key = (match.namespace, match.rule)
                     if key in seen_matches:
