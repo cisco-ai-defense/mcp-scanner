@@ -208,9 +208,7 @@ def test_find_js_files_skips_build_output_next_to_source(
     analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
     files = analyzer._find_js_files(str(tmp_path))
 
-    assert [Path(f).relative_to(tmp_path).as_posix() for f in files] == [
-        "src/index.ts"
-    ]
+    assert [Path(f).relative_to(tmp_path).as_posix() for f in files] == ["src/index.ts"]
     assert jmod.effective_js_skip_dirs(tmp_path) == jmod._SKIP_DIRS
 
 
@@ -240,6 +238,86 @@ def test_find_js_files_falls_back_to_build_output_only_package(
     ]
     assert analyzer._call_graph_partial is False
     assert jmod.effective_js_skip_dirs(tmp_path) == jmod._FALLBACK_SKIP_DIRS
+
+
+@pytest.mark.parametrize(
+    "root_file,root_text",
+    [
+        # "types": "index.d.ts" next to "main": "dist/index.js".
+        ("index.d.ts", "export declare function run(): void;\n"),
+        # A root entry that only re-exports the compiled server.
+        ("index.js", "'use strict';\n// entry\nmodule.exports = require('./dist');\n"),
+        ("index.mjs", 'export * from "./dist/index.mjs";\n'),
+    ],
+)
+def test_find_js_files_falls_back_past_root_declaration_or_reexport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_file: str, root_text: str
+) -> None:
+    """A root declaration file or re-export stub is not the implementation,
+    so the compiled server under dist/ is still analysed."""
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "package.json").write_text('{"main": "dist/index.js"}')
+    (tmp_path / root_file).write_text(root_text)
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("exports.run = () => 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    files = analyzer._find_js_files(str(tmp_path))
+
+    assert sorted(Path(f).relative_to(tmp_path).as_posix() for f in files) == sorted(
+        [root_file, "dist/index.js"]
+    )
+    assert jmod.effective_js_skip_dirs(tmp_path) == jmod._FALLBACK_SKIP_DIRS
+
+
+def test_find_js_files_root_entry_with_code_keeps_skipping_build_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A root file with code of its own is source, so dist/ stays skipped."""
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "index.js").write_text(
+        "const impl = require('./dist');\nmodule.exports = impl.wrap();\n"
+    )
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("exports.wrap = () => 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    files = analyzer._find_js_files(str(tmp_path))
+
+    assert [Path(f).relative_to(tmp_path).as_posix() for f in files] == ["index.js"]
+    assert jmod.effective_js_skip_dirs(tmp_path) == jmod._SKIP_DIRS
+
+
+def test_entry_budget_keeps_counters_and_analyzer_in_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dist-only tree that exhausts the entry budget is not analysed, so
+    the counters must not count its dist/ files either, and the scan is
+    recorded as an analysis error instead of a clean result."""
+    from mcpscanner.core.package_sandbox import count_source_files
+
+    monkeypatch.setattr(jmod, "_JS_MAX_DIR_ENTRIES", 10)
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "node_modules" / "dep").mkdir(parents=True)
+    for idx in range(50):
+        (tmp_path / "node_modules" / "dep" / f"m{idx}.js").write_text("")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("exports.x = 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    files = analyzer._find_js_files(str(tmp_path))
+
+    assert files == []
+    assert analyzer._call_graph_partial is True
+    assert analyzer.analysis_errors == 1
+    skip_dirs = jmod.effective_js_skip_dirs(tmp_path)
+    assert skip_dirs == jmod._SKIP_DIRS
+    assert (
+        count_source_files(
+            tmp_path, extensions=jmod._JS_EXTENSIONS, skip_dirs=skip_dirs
+        )
+        == 0
+    )
 
 
 def test_call_graph_ast_budget_marks_partial(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -34,8 +34,9 @@ not as "clean".
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ....config.config import Config
 from ....config.constants import MCPScannerConstants
@@ -43,7 +44,6 @@ from ....threats.threats import ThreatMapping
 from ...static_analysis.interprocedural.treesitter_call_graph import (
     TreeSitterCallGraphAnalyzer,
 )
-from ...package_sandbox import count_source_files
 from ..base import BaseAnalyzer, SecurityFinding
 from .alignment import AlignmentOrchestrator
 from .alignment.alignment_response_validator import normalize_finding_class
@@ -70,18 +70,111 @@ _BUILD_OUTPUT_DIRS = frozenset({"dist", "build", "out"})
 _FALLBACK_SKIP_DIRS = _SKIP_DIRS - _BUILD_OUTPUT_DIRS
 
 
+# TypeScript declaration files describe an API; they hold no runtime code.
+_JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+
+# Files larger than this are never treated as a bare re-export stub.
+_REEXPORT_STUB_MAX_BYTES = 4096
+
+_BUILD_DIR_SPEC = r"""["'](?:\./)?(?:dist|build|out)(?:/[^"']*)?["']"""
+_REEXPORT_STUB_LINE = re.compile(
+    r"""^(?:"""
+    r"""["']use strict["'];?"""
+    rf"""|export\s+(?:\*|\*\s+as\s+\w+|\{{[^}}]*\}}|type\s+\{{[^}}]*\}})\s+from\s+{_BUILD_DIR_SPEC};?"""
+    rf"""|export\s+\{{\s*default\s*\}}\s+from\s+{_BUILD_DIR_SPEC};?"""
+    rf"""|module\.exports\s*=\s*require\(\s*{_BUILD_DIR_SPEC}\s*\);?"""
+    r""")$"""
+)
+_JS_COMMENTS = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
+
+
+def _is_declaration_file(path: Path) -> bool:
+    return path.name.lower().endswith(_JS_DECLARATION_SUFFIXES)
+
+
+def _is_build_reexport_stub(path: Path) -> bool:
+    """True for a small entry file that only re-exports build output, such
+    as a root ``index.js`` containing ``module.exports = require('./dist')``.
+    """
+    try:
+        if path.stat().st_size > _REEXPORT_STUB_MAX_BYTES:
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    lines = [
+        line.strip() for line in _JS_COMMENTS.sub("", text).splitlines() if line.strip()
+    ]
+    return bool(lines) and all(_REEXPORT_STUB_LINE.match(line) for line in lines)
+
+
+def _is_primary_js_source(path: Path) -> bool:
+    """Whether ``path`` holds code of its own, so that build output next to
+    it is a compiled copy rather than the only implementation."""
+    return not _is_declaration_file(path) and not _is_build_reexport_stub(path)
+
+
+def _walk_js_sources(
+    root: Path, skip_dirs: frozenset
+) -> Tuple[List[str], Optional[str], int]:
+    """Bounded walk shared by the analyzer and the file counters.
+
+    Returns ``(files, budget_hit, examined)`` where ``budget_hit`` is
+    ``"entry"`` or ``"file"`` when a discovery budget stopped the walk.
+    """
+    out: List[str] = []
+    examined = 0
+    for path in root.rglob("*"):
+        examined += 1
+        if examined > _JS_MAX_DIR_ENTRIES:
+            return sorted(out), "entry", examined
+        if len(out) >= _JS_MAX_FILES:
+            return sorted(out), "file", examined
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in _JS_EXTENSIONS:
+            continue
+        # Only inspect components *below* the scan root: an absolute
+        # ``path.parts`` would also see ancestor dirs (e.g. a hidden
+        # ``TMPDIR``) and wrongly skip every file. Keep this in lockstep
+        # with ``count_source_files`` so reported and analysed counts
+        # never diverge.
+        try:
+            rel_parts = path.relative_to(root).parts
+        except ValueError:  # pragma: no cover - rglob stays under root
+            rel_parts = path.parts
+        if any(part in skip_dirs for part in rel_parts):
+            continue
+        # Skip hidden dotfiles / dotted dirs within the package.
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        out.append(str(path))
+    return sorted(out), None, examined
+
+
+def _needs_build_output_fallback(files: List[str], budget_hit: Optional[str]) -> bool:
+    """Scan build output only when the first walk completed and found no
+    JS/TS file with code of its own (only declarations or re-export stubs,
+    or nothing at all). A walk cut short by a budget never falls back."""
+    if budget_hit is not None:
+        return False
+    return not any(_is_primary_js_source(Path(f)) for f in files)
+
+
 def effective_js_skip_dirs(source_root: Union[str, Path]) -> frozenset:
     """Return the skip list JS/TS discovery applies under ``source_root``.
 
     ``_SKIP_DIRS`` normally; ``_FALLBACK_SKIP_DIRS`` (build output allowed)
-    when no JS/TS file exists outside the build-output directories. File
-    counters use this so reported counts match what the analyzer reads.
+    when the analyzer would fall back to build output. Uses the same
+    bounded walk as the analyzer, so a tree that exhausts the discovery
+    budget keeps ``_SKIP_DIRS`` here too and file counters report what
+    the analyzer reads.
     """
-    if count_source_files(
-        Path(source_root), extensions=_JS_EXTENSIONS, skip_dirs=_SKIP_DIRS
-    ):
-        return _SKIP_DIRS
-    return _FALLBACK_SKIP_DIRS
+    files, budget_hit, _ = _walk_js_sources(Path(source_root), _SKIP_DIRS)
+    if _needs_build_output_fallback(files, budget_hit):
+        return _FALLBACK_SKIP_DIRS
+    return _SKIP_DIRS
+
 
 # Aggregate budgets for directory-wide JS/TS call-graph construction.
 _JS_CALL_GRAPH_MAX_FILES = 200
@@ -252,12 +345,14 @@ class JSBehavioralCodeAnalyzer(BaseAnalyzer):
         ``count_source_files``, so the reported total stays truthful while
         the partial flag records that not all of it was analysed.
         """
-        files = self._walk_js_files(directory, _SKIP_DIRS)
-        if not files and not self._call_graph_partial:
-            # Nothing outside build output: likely a published package that
-            # ships only compiled JS (e.g. ``dist/index.js``). Analyse that
-            # instead of returning an empty, "clean" result.
-            files = self._walk_js_files(directory, _FALLBACK_SKIP_DIRS)
+        files, budget_hit = self._walk_js_files(directory, _SKIP_DIRS)
+        if _needs_build_output_fallback(files, budget_hit):
+            # Nothing outside build output holds code of its own: likely a
+            # published package that ships only compiled JS (e.g.
+            # ``dist/index.js``, maybe next to a root ``index.d.ts`` or a
+            # one-line re-export). Analyse that instead of returning an
+            # empty or declaration-only, "clean" result.
+            files, _ = self._walk_js_files(directory, _FALLBACK_SKIP_DIRS)
             if files:
                 self.logger.info(
                     "js behavioural discovery using build output dirs "
@@ -265,56 +360,47 @@ class JSBehavioralCodeAnalyzer(BaseAnalyzer):
                     len(files),
                     directory,
                 )
+        elif budget_hit is not None and not any(
+            _is_primary_js_source(Path(f)) for f in files
+        ):
+            # The walk was cut short before any file with code of its own
+            # turned up, and build output is not scanned after a budget hit.
+            # Nothing was analysed, so record it as an analysis error rather
+            # than letting zero findings read as a clean scan.
+            self.analysis_errors += 1
+            self.logger.warning(
+                "js behavioural discovery found no analysable source before "
+                "the %s budget was hit root=%s",
+                budget_hit,
+                directory,
+            )
         return files
 
-    def _walk_js_files(self, directory: str, skip_dirs: frozenset) -> List[str]:
+    def _walk_js_files(
+        self, directory: str, skip_dirs: frozenset
+    ) -> Tuple[List[str], Optional[str]]:
         """Bounded walk behind :meth:`_find_js_files` for one skip list."""
-        out: List[str] = []
-        root = Path(directory)
-        examined = 0
-        for path in root.rglob("*"):
-            examined += 1
-            if examined > _JS_MAX_DIR_ENTRIES:
-                self._call_graph_partial = True
-                self.logger.warning(
-                    "js behavioural discovery entry_budget_exceeded examined=%d "
-                    "limit=%d matched=%d root=%s",
-                    examined,
-                    _JS_MAX_DIR_ENTRIES,
-                    len(out),
-                    directory,
-                )
-                break
-            if len(out) >= _JS_MAX_FILES:
-                self._call_graph_partial = True
-                self.logger.warning(
-                    "js behavioural discovery file_budget_exceeded matched=%d "
-                    "limit=%d root=%s",
-                    len(out),
-                    _JS_MAX_FILES,
-                    directory,
-                )
-                break
-            if not path.is_file():
-                continue
-            if path.suffix.lower() not in _JS_EXTENSIONS:
-                continue
-            # Only inspect components *below* the scan root: an absolute
-            # ``path.parts`` would also see ancestor dirs (e.g. a hidden
-            # ``TMPDIR``) and wrongly skip every file. Keep this in lockstep
-            # with ``count_source_files`` so reported and analysed counts
-            # never diverge.
-            try:
-                rel_parts = path.relative_to(root).parts
-            except ValueError:  # pragma: no cover - rglob stays under root
-                rel_parts = path.parts
-            if any(part in skip_dirs for part in rel_parts):
-                continue
-            # Skip hidden dotfiles / dotted dirs within the package.
-            if any(part.startswith(".") for part in rel_parts):
-                continue
-            out.append(str(path))
-        return sorted(out)
+        out, budget_hit, examined = _walk_js_sources(Path(directory), skip_dirs)
+        if budget_hit == "entry":
+            self._call_graph_partial = True
+            self.logger.warning(
+                "js behavioural discovery entry_budget_exceeded examined=%d "
+                "limit=%d matched=%d root=%s",
+                examined,
+                _JS_MAX_DIR_ENTRIES,
+                len(out),
+                directory,
+            )
+        elif budget_hit == "file":
+            self._call_graph_partial = True
+            self.logger.warning(
+                "js behavioural discovery file_budget_exceeded matched=%d "
+                "limit=%d root=%s",
+                len(out),
+                _JS_MAX_FILES,
+                directory,
+            )
+        return out, budget_hit
 
     @staticmethod
     def _language_for_path(file_path: str) -> Optional[str]:
