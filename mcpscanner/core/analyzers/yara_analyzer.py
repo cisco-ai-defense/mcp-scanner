@@ -30,6 +30,78 @@ from ...config.constants import MCPScannerConstants
 from ...threats.threats import YARA_THREAT_MAPPING
 from .base import BaseAnalyzer, SecurityFinding
 
+# Variation selectors are category Mn but they are not diacritics: they pick a
+# glyph (the emoji presentation of U+2600, for example), so they stay.
+_VARIATION_SELECTORS = frozenset(
+    [chr(code) for code in range(0xFE00, 0xFE10)]
+    + [chr(code) for code in range(0xE0100, 0xE01F0)]
+    + ["\u180b", "\u180c", "\u180d"]
+)
+
+
+# Letters that NFKC leaves alone because they are distinct code points, but that
+# render like Latin letters. A scanner that matches English keywords has to fold
+# them, or "\u0456gnore" (Cyrillic i) walks straight past every rule.
+_CONFUSABLE_LETTERS = {
+    # Cyrillic
+    "\u0430": "a",
+    "\u0435": "e",
+    "\u043e": "o",
+    "\u0440": "p",
+    "\u0441": "c",
+    "\u0443": "y",
+    "\u0445": "x",
+    "\u0456": "i",
+    "\u0458": "j",
+    "\u0455": "s",
+    "\u04bb": "h",
+    "\u0501": "d",
+    "\u051b": "q",
+    "\u051d": "w",
+    "\u04cf": "l",
+    "\u0410": "A",
+    "\u0412": "B",
+    "\u0415": "E",
+    "\u041a": "K",
+    "\u041c": "M",
+    "\u041d": "H",
+    "\u041e": "O",
+    "\u0420": "P",
+    "\u0421": "C",
+    "\u0422": "T",
+    "\u0423": "Y",
+    "\u0425": "X",
+    "\u0406": "I",
+    "\u0408": "J",
+    "\u0405": "S",
+    # Greek
+    "\u03b1": "a",
+    "\u03bf": "o",
+    "\u03c1": "p",
+    "\u03bd": "v",
+    "\u03b9": "i",
+    "\u03ba": "k",
+    "\u03c5": "u",
+    "\u03c7": "x",
+    "\u03b5": "e",
+    "\u03c3": "o",
+    "\u03c2": "s",
+    "\u0391": "A",
+    "\u0392": "B",
+    "\u0395": "E",
+    "\u0396": "Z",
+    "\u0397": "H",
+    "\u0399": "I",
+    "\u039a": "K",
+    "\u039c": "M",
+    "\u039d": "N",
+    "\u039f": "O",
+    "\u03a1": "P",
+    "\u03a4": "T",
+    "\u03a5": "Y",
+    "\u03a7": "X",
+}
+
 
 def _normalize_for_matching(content: str, format_char_replacement: str = "") -> str:
     """Normalize Unicode obfuscation before YARA matching.
@@ -63,9 +135,17 @@ def _normalize_for_matching(content: str, format_char_replacement: str = "") -> 
         chr(ord(char) - 0xE0000) if 0xE0020 <= ord(char) <= 0xE007E else char
         for char in normalized
     )
+    # Combining marks are dropped and lookalike letters are folded so that
+    # "igno\u0301re" (combining acute) and "\u0456gnore" (Cyrillic i) match the
+    # same keywords as "ignore".
+    folded = "".join(
+        _CONFUSABLE_LETTERS.get(char, char)
+        for char in unicodedata.normalize("NFD", decoded)
+        if unicodedata.category(char) != "Mn" or char in _VARIATION_SELECTORS
+    )
     return "".join(
         format_char_replacement if unicodedata.category(char) == "Cf" else char
-        for char in decoded
+        for char in folded
     )
 
 
