@@ -31,7 +31,7 @@ from ...threats.threats import YARA_THREAT_MAPPING
 from .base import BaseAnalyzer, SecurityFinding
 
 
-def _normalize_for_matching(content: str) -> str:
+def _normalize_for_matching(content: str, format_char_replacement: str = "") -> str:
     """Normalize Unicode obfuscation before YARA matching.
 
     Instructions hidden in tool descriptions can evade keyword-based rules
@@ -49,6 +49,9 @@ def _normalize_for_matching(content: str) -> str:
 
     Args:
         content: The original content.
+        format_char_replacement: Text to put in place of each invisible format
+            character. Empty removes them; a space keeps them acting as the
+            separator they were written to be.
 
     Returns:
         The normalized content used for rule matching. Benign text is
@@ -60,7 +63,29 @@ def _normalize_for_matching(content: str) -> str:
         chr(ord(char) - 0xE0000) if 0xE0020 <= ord(char) <= 0xE007E else char
         for char in normalized
     )
-    return "".join(char for char in decoded if unicodedata.category(char) != "Cf")
+    return "".join(
+        format_char_replacement if unicodedata.category(char) == "Cf" else char
+        for char in decoded
+    )
+
+
+def _matching_variants(content: str) -> list[str]:
+    """Return every form of ``content`` that rules are matched against.
+
+    A format character can be used inside a word ("ig\\u200bnore") or as the
+    space between words ("ignore\\u200ball"). Removing it fixes the first case
+    but glues the second one into a single word, so both readings are matched:
+    the original text, the format characters removed, and the format characters
+    replaced with a space.
+    """
+    variants = [content]
+    stripped = _normalize_for_matching(content)
+    if stripped not in variants:
+        variants.append(stripped)
+    spaced = _normalize_for_matching(content, format_char_replacement=" ")
+    if spaced not in variants:
+        variants.append(spaced)
+    return variants
 
 
 class YaraAnalyzer(BaseAnalyzer):
@@ -169,19 +194,20 @@ class YaraAnalyzer(BaseAnalyzer):
             return findings
 
         try:
-            # Scan the original content and its normalized form, then merge by
+            # Scan the original content and its normalized forms, then merge by
             # namespace and rule. Normalizing alone can remove a detection the
             # raw scan makes (e.g. a trailing Unicode tag decodes to a letter
-            # and breaks a word boundary), so both views are needed.
-            matches = list(self._rules.match(data=content))
-            normalized = _normalize_for_matching(content)
-            if normalized != content:
-                seen = {(m.namespace, m.rule) for m in matches}
-                matches.extend(
-                    m
-                    for m in self._rules.match(data=normalized)
-                    if (m.namespace, m.rule) not in seen
-                )
+            # and breaks a word boundary), and no single normalization covers
+            # both readings of a format character, so every variant is scanned.
+            matches = []
+            seen_matches = set()
+            for variant in _matching_variants(content):
+                for match in self._rules.match(data=variant):
+                    key = (match.namespace, match.rule)
+                    if key in seen_matches:
+                        continue
+                    seen_matches.add(key)
+                    matches.append(match)
             rule_names = []  # Collect rule names for summary
 
             # First pass: collect all rule names
