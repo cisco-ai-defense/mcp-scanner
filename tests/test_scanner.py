@@ -1574,7 +1574,8 @@ async def test_negotiate_chains_discover_error_when_fallback_initialize_fails(co
     with pytest.raises(McpError) as raised:
         await scanner._negotiate_mcp_session(session, legacy_http=True)
 
-    assert raised.value is init_error
+    assert "Internal error" in str(raised.value)
+    assert STATELESS_HTTP_DISCOVER_REJECTION in str(raised.value)
     assert raised.value.__cause__ is discover_error
 
 

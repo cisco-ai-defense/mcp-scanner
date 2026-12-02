@@ -1460,7 +1460,24 @@ class Scanner:
         except Exception as init_error:
             if discover_error is None:
                 raise
-            raise init_error from discover_error
+            # The CLI prints str(exc) only. Other raise-from sites already
+            # put their text in the new exception, so leave that printer
+            # alone and include the discover message here.
+            combined = (
+                f"{init_error}; server/discover rejected with: {discover_error}"
+            )
+            if isinstance(init_error, McpError):
+                raised = McpError(
+                    getattr(init_error, "code", -32603),
+                    combined,
+                    getattr(init_error, "data", None),
+                )
+            else:
+                try:
+                    raised = init_error.__class__(combined)
+                except TypeError:
+                    raised = RuntimeError(combined)
+            raise raised from discover_error
         session._init_result = connect_result
         protocol_version = getattr(
             connect_result,
