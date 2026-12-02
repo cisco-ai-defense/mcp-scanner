@@ -2420,6 +2420,9 @@ async def main():
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
                         "status": result.status,
+                        "is_listing_failure": bool(
+                            getattr(result, "is_listing_failure", False)
+                        ),
                         "is_safe": _cli_resource_is_safe(result),
                         "analyzer_errors": result.analyzer_errors,
                         "findings": [
@@ -2455,6 +2458,9 @@ async def main():
                         "resource_name": r.resource_name,
                         "resource_mime_type": r.resource_mime_type,
                         "is_template": getattr(r, "is_template", False),
+                        "is_listing_failure": bool(
+                            getattr(r, "is_listing_failure", False)
+                        ),
                         "status": r.status,
                         "is_safe": _cli_resource_is_safe(r),
                         "analyzer_errors": r.analyzer_errors,

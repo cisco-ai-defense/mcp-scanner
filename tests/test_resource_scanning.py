@@ -1263,6 +1263,7 @@ async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
     assert response["unsafe_resources"] == 2
     assert response["incomplete_resources"] == 0
     assert by_uri["note://body"]["is_safe"] is False
+    assert by_uri["note://body"]["analyzer_errors"] == []
     coverage = by_uri["note://body"]["findings"]["mcp_analyzer"]["errors"][0]
     assert coverage["error_type"] == "CoverageLimitExceeded"
     assert "secret-token" not in coverage["detail"]
@@ -1271,6 +1272,7 @@ async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
     assert diagnostic["error_type"] == "MCPError"
     assert diagnostic["error_code"] == "-32603"
     assert "secret-token" not in diagnostic["detail"]
+    assert "mcp_analyzer" not in by_uri["note://mixed"]["findings"]
     assert by_uri["note://mixed"]["is_safe"] is False
 
 
@@ -1332,6 +1334,7 @@ async def test_listing_uri_with_threat_stays_unsafe(config):
         "evil",
     }
     assert incomplete[0]["resource_name"] == "resource template discovery"
+    assert "mcp_analyzer" not in incomplete[0]["findings"]
     assert "secret-token" not in incomplete[0]["analyzer_errors"][0]["detail"]
 
 
@@ -1401,6 +1404,16 @@ def test_cli_keeps_threat_on_listing_uri_and_shows_size_cap(config, monkeypatch)
         display_resource_results_table([payload], "https://example.com/mcp")
     assert rows[0][4] == "CoverageLimitExceeded"
     assert "secret-token" not in capped.findings[0].summary
+
+    impersonated = scanner._resource_coverage_limit_result(
+        "resources/templates/list",
+        "resource template discovery",
+        "text/plain",
+        CoverageLimitExceeded("body too large secret-token", observed=20, limit=5),
+    )
+    assert impersonated.is_listing_failure is False
+    assert impersonated.is_safe is False
+    assert Scanner.is_template_listing_failure(impersonated) is False
 
 
 @pytest.mark.asyncio
@@ -1598,6 +1611,7 @@ def test_cli_discovery_failure_is_incomplete_not_a_template_scan():
                     "resource_uri": "resources/templates/list",
                     "resource_mime_type": "unknown",
                     "is_template": True,
+                    "is_listing_failure": True,
                     "status": "failed",
                     "is_safe": False,
                     "analyzer_errors": [],
@@ -1651,6 +1665,7 @@ def test_cli_table_and_payload_count_discovery_as_unknown(config, monkeypatch):
         "resource_uri": failed.resource_uri,
         "resource_mime_type": failed.resource_mime_type,
         "is_template": True,
+        "is_listing_failure": failed.is_listing_failure,
         "status": failed.status,
         "is_safe": failed.is_safe,
         "findings": [

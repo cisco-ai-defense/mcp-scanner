@@ -3710,31 +3710,12 @@ class Scanner:
     def is_template_listing_failure(result: Any) -> bool:
         """True only for the synthetic resources/templates/list failure.
 
-        A server-advertised template may reuse that URI. A threat finding
-        on that template keeps the result's own safety value.
+        The flag is set when that row is built. A template that reuses the
+        listing URI and name keeps its own safety value.
         """
         if isinstance(result, dict):
-            uri = result.get("resource_uri")
-            name = result.get("resource_name")
-            findings = result.get("findings")
-        else:
-            uri = getattr(result, "resource_uri", None)
-            name = getattr(result, "resource_name", None)
-            findings = getattr(result, "findings", None)
-        if uri != Scanner._TEMPLATE_DISCOVERY_URI:
-            return False
-        if name != Scanner._TEMPLATE_DISCOVERY_NAME:
-            return False
-        if not isinstance(findings, list) or not findings:
-            return False
-        for finding in findings:
-            if isinstance(finding, dict):
-                category = finding.get("threat_category")
-            else:
-                category = getattr(finding, "threat_category", None)
-            if category != "ANALYZER INFRASTRUCTURE":
-                return False
-        return True
+            return bool(result.get("is_listing_failure"))
+        return bool(getattr(result, "is_listing_failure", False))
 
     @staticmethod
     def _template_analysis_text(
@@ -3857,6 +3838,7 @@ class Scanner:
                 findings=[finding],
             )
         result.is_template = True
+        result.is_listing_failure = True
         return result
 
     async def _scan_resource_templates(

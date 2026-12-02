@@ -886,17 +886,36 @@ def _resource_response_safety(result: Any) -> Optional[bool]:
     return result.is_safe
 
 
+def _infrastructure_only(result: Any) -> bool:
+    findings = list(getattr(result, "findings", None) or [])
+    return bool(findings) and all(
+        getattr(finding, "threat_category", None) == "ANALYZER INFRASTRUCTURE"
+        for finding in findings
+    )
+
+
 def _resource_response_errors(result: Any) -> List[Dict[str, str]]:
-    """Keep the MCP diagnostic on the response when findings are grouped away."""
+    """Keep a listing or mixed failure on analyzer_errors.
+
+    A size-cap body carries that diagnostic on findings instead, so the
+    response does not repeat it.
+    """
     errors = [dict(item) for item in (result.analyzer_errors or [])]
-    errors.extend(_infrastructure_diagnostics(result))
+    if Scanner.is_template_listing_failure(result) or not _infrastructure_only(
+        result
+    ):
+        errors.extend(_infrastructure_diagnostics(result))
     return errors
 
 
 def _attach_infrastructure_findings(
     grouped: Dict[str, Any], result: Any
 ) -> None:
-    """Keep a size-cap or listing failure visible inside grouped findings."""
+    """Show a size-cap diagnostic inside grouped findings."""
+    if Scanner.is_template_listing_failure(result) or not _infrastructure_only(
+        result
+    ):
+        return
     diagnostics = _infrastructure_diagnostics(result)
     if not diagnostics:
         return

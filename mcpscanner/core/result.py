@@ -211,6 +211,9 @@ class ResourceScanResult(ScanResult):
             ``resource_uri`` is then the URI template, such as
             ``ticket://{ticket_id}``, and the analyzed text is the
             template's advertised metadata, not a resource body.
+        is_listing_failure (bool): True only for the synthetic
+            ``resources/templates/list`` failure. A template that reuses
+            that URI is not a listing failure.
     """
 
     def __init__(
@@ -227,6 +230,7 @@ class ResourceScanResult(ScanResult):
         resource_text: Optional[str] = None,
         analyzer_errors: Optional[List[Dict[str, str]]] = None,
         is_template: bool = False,
+        is_listing_failure: bool = False,
     ):
         """Initialize a new ResourceScanResult instance.
 
@@ -254,6 +258,7 @@ class ResourceScanResult(ScanResult):
         self.resource_description = resource_description or ""
         self.resource_text = resource_text or ""
         self.is_template = bool(is_template)
+        self.is_listing_failure = bool(is_listing_failure)
         super().__init__(
             status, analyzers, findings, server_source, server_name, analyzer_errors
         )
