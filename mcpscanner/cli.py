@@ -1004,10 +1004,30 @@ def display_prompt_results(
             print()
 
 
+_TEMPLATE_DISCOVERY_URI = "resources/templates/list"
+
+
+def _is_template_discovery(result: Dict[str, Any]) -> bool:
+    """The synthetic row for a failed resources/templates/list call."""
+    return result.get("resource_uri") == _TEMPLATE_DISCOVERY_URI
+
+
+def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    findings = result.get("findings") or []
+    if not findings:
+        return []
+    if any(
+        finding.get("threat_category") != "ANALYZER INFRASTRUCTURE"
+        for finding in findings
+    ):
+        return []
+    return findings
+
+
 def _resource_display_name(result: Dict[str, Any]) -> str:
     """Label a template so its description scan is not read as a body scan."""
     name = result.get("resource_name") or "Unknown"
-    if result.get("is_template"):
+    if result.get("is_template") and not _is_template_discovery(result):
         return f"{name} (template description)"
     return name
 
@@ -1015,7 +1035,9 @@ def _resource_display_name(result: Dict[str, Any]) -> str:
 def _print_resource_identity(resource: Dict[str, Any]) -> None:
     print(f"   URI: {resource.get('resource_uri', 'N/A')}")
     print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
-    if resource.get("is_template"):
+    if _is_template_discovery(resource):
+        print("   Template listing did not finish.")
+    elif resource.get("is_template"):
         print("   Scanned template metadata; the resource body was not read.")
 
 
@@ -1045,13 +1067,25 @@ def display_resource_results(
     print(f"Failed: {len(failed)}")
 
     safe_resources = [r for r in results if r.get("is_safe") is True]
-    unsafe_resources = [r for r in results if r.get("is_safe") is False]
-    incomplete_resources = [r for r in results if r.get("is_safe") is None]
+    unsafe_resources = [
+        r
+        for r in results
+        if r.get("is_safe") is False and not _infrastructure_findings(r)
+    ]
+    incomplete_resources = [
+        r
+        for r in results
+        if r.get("is_safe") is None or _infrastructure_findings(r)
+    ]
 
     print(f"Safe resources: {len(safe_resources)}")
     print(f"Unsafe resources: {len(unsafe_resources)}")
     print(f"Incomplete resources: {len(incomplete_resources)}")
-    template_count = sum(1 for r in results if r.get("is_template"))
+    template_count = sum(
+        1
+        for r in results
+        if r.get("is_template") and not _is_template_discovery(r)
+    )
     if template_count:
         print(
             f"Template descriptions: {template_count} "
@@ -1111,6 +1145,12 @@ def display_resource_results(
                 f"{_resource_display_name(resource)}: "
                 f"{resource.get('status', 'unknown')}"
             )
+            if _is_template_discovery(resource):
+                print("   Template listing did not finish.")
+            for finding in _infrastructure_findings(resource):
+                summary = finding.get("summary") or ""
+                if summary:
+                    print(f"   {summary}")
             for error in resource.get("analyzer_errors", []):
                 print(f"   {error.get('analyzer', 'Unknown')} analyzer failed")
 
@@ -2377,6 +2417,9 @@ async def main():
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy
@@ -2410,6 +2453,9 @@ async def main():
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy

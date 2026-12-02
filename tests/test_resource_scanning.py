@@ -1388,3 +1388,51 @@ def test_cli_labels_template_descriptions():
     printed = buffer.getvalue()
     assert "ticket_detail (template description)" in printed
     assert "resource body was not read" in printed
+
+
+def test_cli_discovery_failure_is_incomplete_not_a_template_scan():
+    import io
+    from contextlib import redirect_stdout
+
+    from mcpscanner.cli import display_resource_results
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        display_resource_results(
+            [
+                {
+                    "resource_name": "resource template discovery",
+                    "resource_uri": "resources/templates/list",
+                    "resource_mime_type": "unknown",
+                    "is_template": True,
+                    "status": "failed",
+                    "is_safe": False,
+                    "analyzer_errors": [],
+                    "findings": [
+                        {
+                            "severity": "INFO",
+                            "summary": (
+                                "MCP analysis did not complete for "
+                                "resource template discovery: "
+                                "MCPError during analysis"
+                            ),
+                            "analyzer": "MCP",
+                            "threat_category": "ANALYZER INFRASTRUCTURE",
+                            "details": {
+                                "error_type": "MCPError",
+                                "error_code": "-32601",
+                            },
+                        }
+                    ],
+                }
+            ],
+            "https://example.com/mcp",
+            detailed=False,
+        )
+    printed = buffer.getvalue()
+    assert "Incomplete resources: 1" in printed
+    assert "Unsafe resources: 0" in printed
+    assert "template description" not in printed
+    assert "Template listing did not finish." in printed
+    assert "MCPError during analysis" in printed
+    assert "Template descriptions:" not in printed
