@@ -3705,35 +3705,65 @@ class Scanner:
 
     _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
 
+    @staticmethod
+    def _template_analysis_text(
+        name: str, uri_template: str, description: str
+    ) -> str:
+        """Client-visible template text. The body behind the URI is not read."""
+        parts = []
+        for value in (name, uri_template, description):
+            text = str(value or "").strip()
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+
     async def _list_resource_templates(
         self, session, server_url: str
-    ) -> Tuple[List[Any], Optional[BaseException]]:
+    ) -> Tuple[List[Any], Optional[BaseException], bool]:
         """Templates from ``resources/templates/list``, following cursors.
 
-        The second element is set when discovery was incomplete: a
-        ``CoverageLimitExceeded`` when the page cap stopped pagination, a
-        ``ValueError`` when the server repeated a cursor, or the listing
-        error. Templates collected before any of these are still returned.
-        A server without the templates capability is not an error.
+        The second element is set when discovery was incomplete. The third
+        is true after a page was received. A missing-capability error before
+        any page is not an error. A later page error is, even when that
+        first page listed nothing. An empty cursor is still a cursor.
         """
         templates: List[Any] = []
         cursor: Optional[str] = None
         seen_cursors: set = set()
+        saw_page = False
         page_limit = MCPScannerConstants.MAX_RESOURCE_TEMPLATE_PAGES
+        timeout = MCPScannerConstants.MCP_CONTENT_READ_TIMEOUT_SECONDS
         try:
             for _ in range(page_limit):
                 # SDK 2.3 takes keyword-only params. A positional cursor
-                # raises TypeError before the request is sent.
-                params = PaginatedRequestParams(cursor=cursor) if cursor else None
-                page = await session.list_resource_templates(params=params)
+                # raises TypeError before the request is sent. None starts
+                # the list; any other cursor, including "", asks for the
+                # next page.
+                params = (
+                    None
+                    if cursor is None
+                    else PaginatedRequestParams(cursor=cursor)
+                )
+                try:
+                    page = await asyncio.wait_for(
+                        session.list_resource_templates(params=params),
+                        timeout=timeout,
+                    )
+                except TimeoutError as e:
+                    logger.warning(
+                        f"Resource template listing on '{server_url}' "
+                        f"exceeded {timeout}s ({type(e).__name__})"
+                    )
+                    return templates, e, saw_page
+                saw_page = True
                 listed = self._sdk_field(
                     page, "resource_templates", "resourceTemplates"
                 )
                 if isinstance(listed, list):
                     templates.extend(listed)
                 cursor = self._sdk_field(page, "next_cursor", "nextCursor")
-                if not isinstance(cursor, str) or not cursor:
-                    return templates, None
+                if not isinstance(cursor, str):
+                    return templates, None, True
                 if cursor in seen_cursors:
                     logger.warning(
                         f"Server '{server_url}' repeated a resource template "
@@ -3741,26 +3771,26 @@ class Scanner:
                     )
                     return templates, ValueError(
                         "resource template cursor repeated"
-                    )
+                    ), True
                 seen_cursors.add(cursor)
         except McpError as e:
             # Server error text may carry tokens or scanned content; log only the type.
-            if self._is_missing_capability_error(e):
+            if not saw_page and self._is_missing_capability_error(e):
                 logger.info(
                     f"Server '{server_url}' does not expose resource templates"
                 )
-                return templates, None
+                return templates, None, False
             logger.warning(
                 f"Could not list resource templates on '{server_url}': "
                 f"{type(e).__name__}"
             )
-            return templates, e
+            return templates, e, saw_page
         except Exception as e:
             logger.warning(
                 f"Could not list resource templates on '{server_url}': "
                 f"{type(e).__name__}"
             )
-            return templates, e
+            return templates, e, saw_page
         logger.warning(
             f"Stopped listing resource templates on '{server_url}' after "
             f"{page_limit} pages"
@@ -3769,7 +3799,7 @@ class Scanner:
             "resource template page limit reached",
             observed=page_limit + 1,
             limit=page_limit,
-        )
+        ), True
 
     def _template_discovery_failure_result(
         self, error: BaseException
@@ -3812,22 +3842,20 @@ class Scanner:
         """Scan the advertised metadata of each resource template.
 
         A template URI has unfilled parameters, so there is no body to read.
-        The name and description are what an agent sees, so the description
-        is analyzed as the template's content.
-
-        Descriptions draw on the same aggregate budget as resource bodies
-        (``remaining``), and at most
-        ``MAX_ANALYZED_RESOURCE_TEMPLATES`` are analyzed. Templates past
-        either limit are still listed, with a coverage-limit result and
-        no analyzer calls.
+        Analyzers see the client-visible name, URI template, and description
+        as text/plain. The advertised body MIME does not skip that text when
+        text/plain is allowed.
         """
         aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
         if remaining is None:
             remaining = aggregate_limit
         analyzed = 0
         results: List[ResourceScanResult] = []
-        templates, discovery_error = await self._list_resource_templates(
-            session, server_url
+        templates, discovery_error, saw_page = (
+            await self._list_resource_templates(session, server_url)
+        )
+        descriptions_allowed = self._resource_mime_is_allowed(
+            "text/plain", allowed_mime_types or []
         )
         for template in templates:
             uri_template = str(
@@ -3841,9 +3869,10 @@ class Scanner:
                 self._normalize_mime_type(self._advertised_resource_mime(template))
                 or "unknown"
             )
-            if not self._resource_mime_is_allowed(
-                mime, allowed_mime_types or []
-            ):
+            analysis_text = self._template_analysis_text(
+                name, uri_template, description
+            )
+            if not descriptions_allowed or not analysis_text:
                 results.append(
                     ResourceScanResult(
                         resource_uri=uri_template,
@@ -3857,30 +3886,29 @@ class Scanner:
                 )
                 continue
             limit_error: Optional[CoverageLimitExceeded] = None
-            if description.strip():
-                if remaining <= 0:
-                    limit_error = CoverageLimitExceeded(
-                        "resource scan aggregate budget exhausted",
-                        limit=aggregate_limit,
-                    )
-                elif analyzed >= MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES:
-                    limit_error = CoverageLimitExceeded(
-                        "resource template count limit reached",
-                        observed=analyzed + 1,
-                        limit=MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES,
+            if remaining <= 0:
+                limit_error = CoverageLimitExceeded(
+                    "resource scan aggregate budget exhausted",
+                    limit=aggregate_limit,
+                )
+            elif analyzed >= MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES:
+                limit_error = CoverageLimitExceeded(
+                    "resource template count limit reached",
+                    observed=analyzed + 1,
+                    limit=MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES,
+                )
+            else:
+                bounded, limit_error = self._apply_body_budget(
+                    analysis_text,
+                    MCPScannerConstants.MAX_RESOURCE_BODY_CHARS,
+                    remaining,
+                )
+                if limit_error is not None:
+                    remaining = self._consume_rejected_budget(
+                        len(analysis_text), bounded, remaining
                     )
                 else:
-                    bounded, limit_error = self._apply_body_budget(
-                        description,
-                        MCPScannerConstants.MAX_RESOURCE_BODY_CHARS,
-                        remaining,
-                    )
-                    if limit_error is not None:
-                        remaining = self._consume_rejected_budget(
-                            len(description), bounded, remaining
-                        )
-                    else:
-                        remaining -= len(bounded)
+                    remaining -= len(bounded)
             if limit_error is not None:
                 result = self._resource_coverage_limit_result(
                     uri_template, name, mime, limit_error
@@ -3888,22 +3916,9 @@ class Scanner:
                 result.is_template = True
                 results.append(result)
                 continue
-            if not description.strip():
-                results.append(
-                    ResourceScanResult(
-                        resource_uri=uri_template,
-                        resource_name=name,
-                        resource_mime_type=mime,
-                        status="skipped",
-                        analyzers=[],
-                        findings=[],
-                        is_template=True,
-                    )
-                )
-                continue
             try:
                 result = await self._analyze_resource(
-                    description,
+                    analysis_text,
                     uri_template,
                     name,
                     description,
@@ -3915,7 +3930,8 @@ class Scanner:
                 result.is_template = True
             except Exception as e:
                 logger.error(
-                    f"Error analyzing resource template '{uri_template}': {e}"
+                    "Error analyzing resource template "
+                    f"'{uri_template}': {type(e).__name__}"
                 )
                 result = ResourceScanResult(
                     resource_uri=uri_template,
@@ -3929,13 +3945,14 @@ class Scanner:
                 )
             analyzed += 1
             results.append(result)
-        # No advertised resources used to be an empty scan. A template
-        # probe that fails before listing any template stays empty. A
-        # failure after a page was collected is still reported.
+        # A probe that fails before any page, on a server that did not
+        # advertise resources, stays an empty scan. A timeout, a page cap,
+        # or any error after a page was received is incomplete discovery.
         if discovery_error is not None and not (
             quiet_discovery_failure
-            and not templates
+            and not saw_page
             and not isinstance(discovery_error, CoverageLimitExceeded)
+            and not isinstance(discovery_error, TimeoutError)
         ):
             results.append(self._template_discovery_failure_result(discovery_error))
         return results

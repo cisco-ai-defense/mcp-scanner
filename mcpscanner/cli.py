@@ -882,9 +882,7 @@ def display_resource_results_table(
         else:
             status_icon = _status_marker("❌", "[FAILED]")
 
-        resource_name = result.get("resource_name", "Unknown")
-        if result.get("is_template"):
-            resource_name = f"{resource_name} (template)"
+        resource_name = _resource_display_name(result)
         uri = result.get("resource_uri", "N/A")
         uri_short = uri[:40] + "..." if len(uri) > 40 else uri
         mime_type = result.get("resource_mime_type", "unknown")
@@ -1006,6 +1004,21 @@ def display_prompt_results(
             print()
 
 
+def _resource_display_name(result: Dict[str, Any]) -> str:
+    """Label a template so its description scan is not read as a body scan."""
+    name = result.get("resource_name") or "Unknown"
+    if result.get("is_template"):
+        return f"{name} (template description)"
+    return name
+
+
+def _print_resource_identity(resource: Dict[str, Any]) -> None:
+    print(f"   URI: {resource.get('resource_uri', 'N/A')}")
+    print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+    if resource.get("is_template"):
+        print("   Scanned template metadata; the resource body was not read.")
+
+
 def display_resource_results(
     results: List[Dict[str, Any]], server_url: str, detailed: bool = False
 ) -> None:
@@ -1038,14 +1051,19 @@ def display_resource_results(
     print(f"Safe resources: {len(safe_resources)}")
     print(f"Unsafe resources: {len(unsafe_resources)}")
     print(f"Incomplete resources: {len(incomplete_resources)}")
+    template_count = sum(1 for r in results if r.get("is_template"))
+    if template_count:
+        print(
+            f"Template descriptions: {template_count} "
+            "(resource bodies were not read)"
+        )
 
     # Display unsafe resources
     if unsafe_resources:
         print("\n=== Unsafe Resources ===\n")
         for i, resource in enumerate(unsafe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
 
             findings = resource.get("findings", [])
             print(f"   Findings: {len(findings)}")
@@ -1090,7 +1108,8 @@ def display_resource_results(
         print("\n=== Incomplete Resources ===\n")
         for resource in incomplete_resources:
             print(
-                f"{resource.get('resource_name', 'Unknown')}: {resource.get('status', 'unknown')}"
+                f"{_resource_display_name(resource)}: "
+                f"{resource.get('status', 'unknown')}"
             )
             for error in resource.get("analyzer_errors", []):
                 print(f"   {error.get('analyzer', 'Unknown')} analyzer failed")
@@ -1099,18 +1118,16 @@ def display_resource_results(
     if detailed and safe_resources:
         print("\n=== Safe Resources ===\n")
         for i, resource in enumerate(safe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
     # Display skipped resources if any
     if skipped and detailed:
         print("\n=== Skipped Resources ===\n")
         for i, resource in enumerate(skipped, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
 

@@ -352,15 +352,6 @@ class APIScanRequest(BaseModel):
         None,
         description="Tenant ID for hybrid proxy relay routing (x-aid-tenant-id).",
     )
-    allowed_mime_types: Optional[List[str]] = Field(
-        default=None,
-        description=(
-            "MIME types to analyze for resource scans. Omit to use the "
-            "server default (text/plain, text/html, application/json). "
-            "An empty list scans no MIME type. Tool, prompt, and "
-            "instruction scans ignore this field."
-        ),
-    )
 
     @field_validator("analyzers")
     @classmethod
@@ -456,6 +447,19 @@ class APIScanRequest(BaseModel):
         return analyzers
 
 
+class ResourceScanRequest(APIScanRequest):
+    """Bulk resource scan. MIME filtering is not part of tool or prompt scans."""
+
+    allowed_mime_types: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "MIME types to analyze for resource scans. Omit to use the "
+            "server default (text/plain, text/html, application/json). "
+            "An empty list scans no MIME type."
+        ),
+    )
+
+
 class SpecificToolScanRequest(APIScanRequest):
     """Request for scanning a single, specific tool via API."""
 
@@ -468,7 +472,7 @@ class SpecificPromptScanRequest(APIScanRequest):
     prompt_name: str
 
 
-class SpecificResourceScanRequest(APIScanRequest):
+class SpecificResourceScanRequest(ResourceScanRequest):
     """Request for scanning a single, specific resource via API."""
 
     resource_uri: str
