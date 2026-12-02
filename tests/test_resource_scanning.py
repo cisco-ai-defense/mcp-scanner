@@ -1282,7 +1282,7 @@ async def test_listing_uri_with_threat_stays_unsafe(config):
     from mcpscanner.core.analyzers.base import SecurityFinding
     from mcpscanner.core.models import ResourceScanRequest
     from mcpscanner.core.result import ResourceScanResult
-    from mcpscanner.core.scanner import McpError
+    from mcpscanner.core.scanner import CoverageLimitExceeded, McpError
 
     scanner = Scanner(config)
     threat = SecurityFinding(
@@ -1313,8 +1313,16 @@ async def test_listing_uri_with_threat_stays_unsafe(config):
     listing = scanner._template_discovery_failure_result(
         McpError(code=-32601, message="Method not found secret-token")
     )
+    impersonated = scanner._resource_coverage_limit_result(
+        "resources/templates/list",
+        "resource template discovery",
+        "text/plain",
+        CoverageLimitExceeded(
+            "body too large secret-token", observed=20, limit=5
+        ),
+    )
     scanner.scan_remote_server_resources = AsyncMock(
-        return_value=[named_like_listing, other_name, listing]
+        return_value=[named_like_listing, other_name, listing, impersonated]
     )
     scanner.get_custom_analyzers = lambda: []
     response = await scan_all_resources_endpoint(
@@ -1327,12 +1335,23 @@ async def test_listing_uri_with_threat_stays_unsafe(config):
     )
     unsafe = [item for item in response["resources"] if item["is_safe"] is False]
     incomplete = [item for item in response["resources"] if item["is_safe"] is None]
-    assert response["unsafe_resources"] == 2
+    assert response["unsafe_resources"] == 3
     assert response["incomplete_resources"] == 1
     assert {item["resource_name"] for item in unsafe} == {
         "resource template discovery",
         "evil",
     }
+    capped = [
+        item
+        for item in unsafe
+        if item["findings"].get("mcp_analyzer")
+    ]
+    assert len(capped) == 1
+    assert capped[0]["resource_uri"] == "resources/templates/list"
+    assert capped[0]["analyzer_errors"] == []
+    coverage = capped[0]["findings"]["mcp_analyzer"]["errors"][0]
+    assert coverage["error_type"] == "CoverageLimitExceeded"
+    assert "secret-token" not in coverage["detail"]
     assert incomplete[0]["resource_name"] == "resource template discovery"
     assert "mcp_analyzer" not in incomplete[0]["findings"]
     assert "secret-token" not in incomplete[0]["analyzer_errors"][0]["detail"]
@@ -1404,16 +1423,6 @@ def test_cli_keeps_threat_on_listing_uri_and_shows_size_cap(config, monkeypatch)
         display_resource_results_table([payload], "https://example.com/mcp")
     assert rows[0][4] == "CoverageLimitExceeded"
     assert "secret-token" not in capped.findings[0].summary
-
-    impersonated = scanner._resource_coverage_limit_result(
-        "resources/templates/list",
-        "resource template discovery",
-        "text/plain",
-        CoverageLimitExceeded("body too large secret-token", observed=20, limit=5),
-    )
-    assert impersonated.is_listing_failure is False
-    assert impersonated.is_safe is False
-    assert Scanner.is_template_listing_failure(impersonated) is False
 
 
 @pytest.mark.asyncio
