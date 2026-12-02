@@ -55,6 +55,7 @@ from ..config.constants import MCPScannerConstants
 from ..utils.analyzer_errors import build_infrastructure_error_finding
 from ..utils.logging_config import get_logger
 from ..utils.proxy_relay import is_hybrid_connector_id, prepare_mcp_dial
+from ..utils.schema_text import extract_schema_text
 from ..utils.command_utils import (
     build_env_for_expansion,
     decide_windows_semantics,
@@ -1482,6 +1483,9 @@ class Scanner:
         description = tool.description
         tool_json = tool.model_dump_json(by_alias=True)
         tool_data = json.loads(tool_json)
+        # Parameter descriptions, titles, enum members and defaults reach the model
+        # like the tool description does; keep them as plain text for YARA.
+        schema_text = extract_schema_text(tool_data)
 
         if AnalyzerEnum.SCHEMA in analyzers:
             try:
@@ -1539,6 +1543,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() above rewrites a newline in a parameter description
+                # as a backslash followed by "n", so a rule that expects whitespace
+                # between words ("Ignore<newline>previous instructions") cannot match.
+                # Scan the schema text as written too, and skip rules the JSON
+                # pass already reported.
+                if schema_text:
+                    reported_rules = {
+                        f.details.get("raw_response", {}).get("rule")
+                        for f in yara_params_findings
+                    }
+                    yara_text_findings = await self._yara_analyzer.analyze(
+                        schema_text, yara_params_context
+                    )
+                    for finding in yara_text_findings:
+                        rule = finding.details.get("raw_response", {}).get("rule")
+                        if rule in reported_rules:
+                            continue
+                        finding.analyzer = "YARA"
+                        all_findings.append(finding)
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "parameters", e
