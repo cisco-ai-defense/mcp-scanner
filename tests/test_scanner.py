@@ -1419,7 +1419,7 @@ def test_should_fallback_to_initialize_covers_legacy_shapes(config):
     assert scanner._should_fallback_to_initialize(missing_http_session, legacy_http=True)
     invalid_http_session = _mcp_error(-32600, "Bad Request: Invalid session ID")
     assert not scanner._should_fallback_to_initialize(invalid_http_session)
-    assert scanner._should_fallback_to_initialize(
+    assert not scanner._should_fallback_to_initialize(
         invalid_http_session, legacy_http=True
     )
     unsupported_http_version = _mcp_error(
@@ -1435,8 +1435,18 @@ def test_should_fallback_to_initialize_covers_legacy_shapes(config):
         -32600, "Bad Request: Unsupported Content-Type"
     )
     assert not scanner._should_fallback_to_initialize(unsupported_content_type)
-    assert scanner._should_fallback_to_initialize(
+    assert not scanner._should_fallback_to_initialize(
         unsupported_content_type, legacy_http=True
+    )
+    version_with_data = SimpleNamespace(
+        code=-32600,
+        error=SimpleNamespace(
+            message="Bad Request: Unsupported protocol version: 2026-07-28",
+            data={"supported": ["2025-11-25"]},
+        ),
+    )
+    assert not scanner._should_fallback_to_initialize(
+        version_with_data, legacy_http=True
     )
     assert not scanner._should_fallback_to_initialize(
         _mcp_error(-32602, "params._meta is invalid"), legacy_stdio=True

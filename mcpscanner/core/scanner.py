@@ -1300,13 +1300,33 @@ class Scanner:
         (``Server returned an error response``), which is indistinguishable
         from a real internal error, so that code does not fall back. When a
         status is present anyway, HTTP 400 with no JSON-RPC code is that
-        empty or unknown body. Otherwise only ``-32600``, the code mcp 1.x
-        uses for ``Bad Request``.
+        empty or unknown body. A ``-32600`` falls back only for the two
+        messages #296 accepted, and only when ``data`` is empty: ``Bad
+        Request: Missing session ID``, or a message that starts with ``Bad
+        Request: Unsupported protocol version: ``.
         """
         status = Scanner._discover_http_status(error, rpc_error)
         if status == 400 and code is None:
             return True
-        return code == -32600 and status in (None, 400)
+        if code != -32600 or status not in (None, 400):
+            return False
+        message, data = Scanner._rpc_message_and_data(error, rpc_error)
+        return data in (None, "") and (
+            message == "Bad Request: Missing session ID"
+            or message.startswith("Bad Request: Unsupported protocol version: ")
+        )
+
+    @staticmethod
+    def _rpc_message_and_data(error: Exception, rpc_error: Any) -> tuple[str, Any]:
+        """Message and data from an object-shaped or dict-shaped RPC error."""
+        if isinstance(rpc_error, dict):
+            message = rpc_error.get("message") or str(error)
+            return str(message), rpc_error.get("data", None)
+        message = getattr(rpc_error, "message", None) or str(error)
+        data = None
+        if rpc_error is not None:
+            data = getattr(rpc_error, "data", None)
+        return str(message), data
 
     @staticmethod
     def _should_fallback_to_initialize(
@@ -1336,14 +1356,7 @@ class Scanner:
         # unknown discover method. A modern server may use -32602 for a real
         # payload defect, so do not infer legacy support from the code alone.
         if code == -32602:
-            if isinstance(rpc_error, dict):
-                message = rpc_error.get("message") or str(error)
-                data = rpc_error.get("data", None)
-            else:
-                message = getattr(rpc_error, "message", None) or str(error)
-                data = None
-                if rpc_error is not None:
-                    data = getattr(rpc_error, "data", None)
+            message, data = Scanner._rpc_message_and_data(error, rpc_error)
             return (
                 legacy_stdio
                 and message == "Invalid request parameters"
