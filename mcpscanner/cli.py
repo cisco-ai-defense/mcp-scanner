@@ -529,6 +529,18 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
     return _build_behavioral_results(analyzer, findings, source_path)
 
 
+def _scan_error_text(exc: Exception) -> str:
+    """Text for the CLI panel.
+
+    ``str(exc)`` stays the initialize failure. ``discover_message`` is set
+    only for a discover fallback, and scan logs do not read it.
+    """
+    detail = getattr(exc, "discover_message", None)
+    if not detail:
+        return str(exc)
+    return f"{exc}; server/discover rejected with: {detail}"
+
+
 def _display_scan_error(
     exc: Exception,
     *,
@@ -573,7 +585,7 @@ def _display_scan_error(
         # line break instead of narrower-than-necessary cropping.
         out.print(
             Panel(
-                f"{escape(str(exc))}{tips}",
+                f"{escape(_scan_error_text(exc))}{tips}",
                 title="[bold red]Connection Error[/bold red]",
                 border_style="red",
             ),
@@ -582,7 +594,7 @@ def _display_scan_error(
         return
     out.print(
         Panel(
-            escape(str(exc)),
+            escape(_scan_error_text(exc)),
             title="[bold red]Error scanning server[/bold red]",
             border_style="red",
         ),

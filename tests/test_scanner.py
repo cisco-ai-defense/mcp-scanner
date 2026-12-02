@@ -1572,9 +1572,72 @@ async def test_negotiate_chains_discover_error_when_fallback_initialize_fails(co
     with pytest.raises(McpError) as raised:
         await scanner._negotiate_mcp_session(session, legacy_http=True)
 
-    assert "Internal error" in str(raised.value)
-    assert STATELESS_HTTP_DISCOVER_REJECTION in str(raised.value)
+    assert str(raised.value) == "Internal error"
+    assert raised.value.discover_message == str(discover_error)
     assert raised.value.__cause__ is discover_error
+
+    from mcpscanner.cli import _display_scan_error
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert "Internal error" in str(printed[0])
+    assert STATELESS_HTTP_DISCOVER_REJECTION in str(printed[0])
+
+
+@pytest.mark.asyncio
+async def test_scan_remote_tools_error_log_omits_discover_text(
+    config, caplog, monkeypatch
+):
+    """The CLI panel keeps the discover text. The ERROR log does not."""
+    from mcpscanner.cli import _display_scan_error
+    from mcpscanner.core.models import AnalyzerEnum
+
+    scanner = Scanner(config)
+    secret = "token=SECRET"
+    session = AsyncMock()
+    session.discover = AsyncMock(
+        side_effect=_mcp_error(
+            -32600,
+            "Bad Request: Unsupported protocol version: " + secret,
+        )
+    )
+    session.initialize = AsyncMock(side_effect=_mcp_error(-32603, "Internal error"))
+
+    async def fail_session(*args, **kwargs):
+        await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    monkeypatch.setattr(scanner, "_get_mcp_session", fail_session)
+    monkeypatch.setattr(scanner, "_close_mcp_session", AsyncMock())
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.ERROR, logger="mcpscanner.core.scanner"):
+        with pytest.raises(McpError) as raised:
+            await scanner.scan_remote_server_tools(
+                "http://127.0.0.1:9/mcp", analyzers=[AnalyzerEnum.YARA]
+            )
+
+    error_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
+    assert error_logs
+    assert all(secret not in message for message in error_logs)
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert secret in str(printed[0])
 
 
 @pytest.mark.asyncio
