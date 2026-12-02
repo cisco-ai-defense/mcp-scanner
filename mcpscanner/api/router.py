@@ -820,9 +820,9 @@ async def scan_resource_endpoint(
             "resource_name": result.resource_name,
             "resource_mime_type": result.resource_mime_type,
             "status": result.status,
-            "is_safe": result.is_safe,
+            "is_safe": _resource_response_safety(result),
             "findings": grouped_findings,
-            "analyzer_errors": result.analyzer_errors,
+            "analyzer_errors": _resource_response_errors(result),
         }
         meta_audit = _build_meta_analysis_audit(result)
         if meta_audit is not None:
@@ -848,9 +848,6 @@ async def scan_resource_endpoint(
         raise HTTPException(
             status_code=500, detail=f"Error scanning resource: {str(e)}"
         )
-
-
-_TEMPLATE_DISCOVERY_URI = "resources/templates/list"
 
 
 def _infrastructure_diagnostics(result: Any) -> List[Dict[str, str]]:
@@ -881,9 +878,10 @@ def _infrastructure_diagnostics(result: Any) -> List[Dict[str, str]]:
 def _resource_response_safety(result: Any) -> Optional[bool]:
     """Count a failed template listing as incomplete coverage.
 
-    A resource body that only hit a size cap keeps its own safety value.
+    A resource or template that merely uses the listing URI keeps its own
+    safety value, including a size-cap body.
     """
-    if getattr(result, "resource_uri", None) == _TEMPLATE_DISCOVERY_URI:
+    if Scanner.is_template_listing_failure(result):
         return None
     return result.is_safe
 

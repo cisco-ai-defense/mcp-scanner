@@ -1000,15 +1000,9 @@ def display_prompt_results(
             print()
 
 
-_TEMPLATE_DISCOVERY_URI = "resources/templates/list"
-
-
-def _is_template_discovery(result: Dict[str, Any]) -> bool:
+def _is_template_discovery(result: Any) -> bool:
     """The synthetic row for a failed resources/templates/list call."""
-    uri = result.get("resource_uri") if isinstance(result, dict) else None
-    if uri is None:
-        uri = getattr(result, "resource_uri", None)
-    return uri == _TEMPLATE_DISCOVERY_URI
+    return Scanner.is_template_listing_failure(result)
 
 
 def _cli_resource_is_safe(result: Any) -> Optional[bool]:
@@ -1021,15 +1015,15 @@ def _cli_resource_is_safe(result: Any) -> Optional[bool]:
 
 
 def _resource_table_findings(result: Dict[str, Any]) -> Any:
-    """Finding cell. A failed listing shows the error type instead of a dash."""
+    """Finding cell. A failed infrastructure row shows the error type."""
     status = result.get("status", "unknown")
     if status in {"completed", "partial"}:
         return len(result.get("findings") or [])
-    if _is_template_discovery(result):
-        for finding in _infrastructure_findings(result):
-            error_type = (finding.get("details") or {}).get("error_type")
-            if error_type:
-                return str(error_type)
+    for finding in _infrastructure_findings(result):
+        details = finding.get("details") or {}
+        error_type = details.get("error_type") if isinstance(details, dict) else None
+        if error_type:
+            return str(error_type)
     return "-"
 
 

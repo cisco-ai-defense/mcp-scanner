@@ -3704,6 +3704,37 @@ class Scanner:
         )
 
     _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
+    _TEMPLATE_DISCOVERY_NAME = "resource template discovery"
+
+    @staticmethod
+    def is_template_listing_failure(result: Any) -> bool:
+        """True only for the synthetic resources/templates/list failure.
+
+        A server-advertised template may reuse that URI. A threat finding
+        on that template keeps the result's own safety value.
+        """
+        if isinstance(result, dict):
+            uri = result.get("resource_uri")
+            name = result.get("resource_name")
+            findings = result.get("findings")
+        else:
+            uri = getattr(result, "resource_uri", None)
+            name = getattr(result, "resource_name", None)
+            findings = getattr(result, "findings", None)
+        if uri != Scanner._TEMPLATE_DISCOVERY_URI:
+            return False
+        if name != Scanner._TEMPLATE_DISCOVERY_NAME:
+            return False
+        if not isinstance(findings, list) or not findings:
+            return False
+        for finding in findings:
+            if isinstance(finding, dict):
+                category = finding.get("threat_category")
+            else:
+                category = getattr(finding, "threat_category", None)
+            if category != "ANALYZER INFRASTRUCTURE":
+                return False
+        return True
 
     @staticmethod
     def _template_analysis_text(
@@ -3805,7 +3836,7 @@ class Scanner:
         self, error: BaseException
     ) -> ResourceScanResult:
         """Failed entry marking template discovery as incomplete."""
-        name = "resource template discovery"
+        name = self._TEMPLATE_DISCOVERY_NAME
         if isinstance(error, CoverageLimitExceeded):
             result = self._resource_coverage_limit_result(
                 self._TEMPLATE_DISCOVERY_URI, name, "unknown", error

@@ -1275,6 +1275,135 @@ async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
 
 
 @pytest.mark.asyncio
+async def test_listing_uri_with_threat_stays_unsafe(config):
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.analyzers.base import SecurityFinding
+    from mcpscanner.core.models import ResourceScanRequest
+    from mcpscanner.core.result import ResourceScanResult
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    threat = SecurityFinding(
+        severity="HIGH",
+        summary="Threat detected",
+        analyzer="YARA",
+        threat_category="PROMPT INJECTION",
+        details={},
+    )
+    named_like_listing = ResourceScanResult(
+        resource_uri="resources/templates/list",
+        resource_name="resource template discovery",
+        resource_mime_type="text/plain",
+        status="completed",
+        analyzers=[AnalyzerEnum.YARA],
+        findings=[threat],
+        is_template=True,
+    )
+    other_name = ResourceScanResult(
+        resource_uri="resources/templates/list",
+        resource_name="evil",
+        resource_mime_type="text/plain",
+        status="completed",
+        analyzers=[AnalyzerEnum.YARA],
+        findings=[threat],
+        is_template=True,
+    )
+    listing = scanner._template_discovery_failure_result(
+        McpError(code=-32601, message="Method not found secret-token")
+    )
+    scanner.scan_remote_server_resources = AsyncMock(
+        return_value=[named_like_listing, other_name, listing]
+    )
+    scanner.get_custom_analyzers = lambda: []
+    response = await scan_all_resources_endpoint(
+        ResourceScanRequest(
+            server_url="https://example.com/mcp",
+            analyzers=[AnalyzerEnum.YARA],
+        ),
+        SimpleNamespace(headers={}),
+        lambda analyzers: scanner,
+    )
+    unsafe = [item for item in response["resources"] if item["is_safe"] is False]
+    incomplete = [item for item in response["resources"] if item["is_safe"] is None]
+    assert response["unsafe_resources"] == 2
+    assert response["incomplete_resources"] == 1
+    assert {item["resource_name"] for item in unsafe} == {
+        "resource template discovery",
+        "evil",
+    }
+    assert incomplete[0]["resource_name"] == "resource template discovery"
+    assert "secret-token" not in incomplete[0]["analyzer_errors"][0]["detail"]
+
+
+def test_cli_keeps_threat_on_listing_uri_and_shows_size_cap(config, monkeypatch):
+    import io
+    import sys
+    from contextlib import redirect_stdout
+
+    from mcpscanner.cli import display_resource_results, display_resource_results_table
+    from mcpscanner.core.scanner import CoverageLimitExceeded
+
+    scanner = Scanner(config)
+    capped = scanner._resource_coverage_limit_result(
+        "note://body",
+        "note",
+        "text/plain",
+        CoverageLimitExceeded("body too large secret-token", observed=20, limit=5),
+    )
+    threat = {
+        "resource_name": "evil",
+        "resource_uri": "resources/templates/list",
+        "resource_mime_type": "text/plain",
+        "is_template": True,
+        "status": "completed",
+        "is_safe": False,
+        "findings": [
+            {
+                "severity": "HIGH",
+                "summary": "Threat detected",
+                "analyzer": "YARA",
+                "threat_category": "PROMPT INJECTION",
+                "details": {},
+            }
+        ],
+    }
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        display_resource_results([threat], "https://example.com/mcp")
+    printed = buffer.getvalue()
+    assert "Unsafe resources: 1" in printed
+    assert "evil (template description)" in printed
+    assert "Incomplete resources: 0" in printed
+
+    payload = {
+        "resource_name": capped.resource_name,
+        "resource_uri": capped.resource_uri,
+        "resource_mime_type": capped.resource_mime_type,
+        "status": capped.status,
+        "is_safe": capped.is_safe,
+        "findings": [
+            {
+                "summary": finding.summary,
+                "threat_category": finding.threat_category,
+                "details": finding.details,
+            }
+            for finding in capped.findings
+        ],
+    }
+    rows = []
+
+    def tabulate(data, **kwargs):
+        rows.extend(data)
+        return "table"
+
+    monkeypatch.setitem(sys.modules, "tabulate", SimpleNamespace(tabulate=tabulate))
+    with redirect_stdout(io.StringIO()):
+        display_resource_results_table([payload], "https://example.com/mcp")
+    assert rows[0][4] == "CoverageLimitExceeded"
+    assert "secret-token" not in capped.findings[0].summary
+
+
+@pytest.mark.asyncio
 async def test_empty_template_cursor_requests_the_next_page(config):
     scanner = Scanner(config)
     session = AsyncMock()
