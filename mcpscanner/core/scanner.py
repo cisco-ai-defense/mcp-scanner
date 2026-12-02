@@ -1429,9 +1429,17 @@ class Scanner:
                         "(code=%s); trying initialize()",
                         code,
                     )
+                if legacy_http:
+                    transport = "HTTP"
+                elif legacy_stdio:
+                    transport = "stdio"
+                else:
+                    transport = "SSE"
                 logger.debug(
-                    "server/discover unavailable (%s), falling back to initialize()",
-                    e,
+                    "server/discover unavailable over %s (code=%s), "
+                    "falling back to initialize()",
+                    transport,
+                    code,
                 )
 
         try:

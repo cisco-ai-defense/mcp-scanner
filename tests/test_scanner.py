@@ -1597,11 +1597,17 @@ async def test_negotiate_preexisting_fallbacks_do_not_warn(
         record for record in caplog.records if record.name == "mcpscanner.core.scanner"
     ]
     assert not any(record.levelno >= logging.WARNING for record in scanner_records)
-    assert any(
-        record.levelno == logging.DEBUG
-        and "falling back to initialize()" in record.getMessage()
+    fallback_debug = [
+        record.getMessage()
         for record in scanner_records
-    )
+        if record.levelno == logging.DEBUG
+        and "falling back to initialize()" in record.getMessage()
+    ]
+    assert fallback_debug == [
+        f"server/discover unavailable over HTTP (code={code}), "
+        "falling back to initialize()"
+    ]
+    assert message not in fallback_debug[0]
 
 
 @pytest.mark.asyncio
