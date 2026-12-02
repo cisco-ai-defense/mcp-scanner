@@ -36,6 +36,10 @@ _SCHEMA_KEYS = ("inputSchema", "outputSchema")
 _MAX_DEPTH = 32
 
 
+def _is_json_schema_type_name(value: Any) -> bool:
+    return isinstance(value, str) and value in _JSON_SCHEMA_TYPES
+
+
 def _collect(node: Any, out: List[str], depth: int) -> None:
     if depth > _MAX_DEPTH:
         return
@@ -44,7 +48,15 @@ def _collect(node: Any, out: List[str], depth: int) -> None:
             out.append(node)
     elif isinstance(node, dict):
         for key, value in node.items():
-            if key == "type" and value in _JSON_SCHEMA_TYPES:
+            if key == "type" and _is_json_schema_type_name(value):
+                continue
+            if key == "type" and isinstance(value, (list, tuple)):
+                # A union such as ["string", "null"] must not be treated as a
+                # single set member (lists are unhashable). Skip only the
+                # recognized type names; keep and walk anything else.
+                for item in value:
+                    if not _is_json_schema_type_name(item):
+                        _collect(item, out, depth + 1)
                 continue
             _collect(value, out, depth + 1)
     elif isinstance(node, (list, tuple)):
