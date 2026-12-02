@@ -529,13 +529,35 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
     return _build_behavioral_results(analyzer, findings, source_path)
 
 
+def _discover_detail(exc: BaseException | None) -> str | None:
+    """``discover_message`` on ``exc`` or an exception it wraps.
+
+    Connection helpers raise ``MCPConnectionError`` from the initialize
+    error, so the attribute is on ``__cause__`` (or inside an
+    ``ExceptionGroup``) rather than on the outer error.
+    """
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        detail = getattr(current, "discover_message", None)
+        if detail:
+            return str(detail)
+        for item in getattr(current, "exceptions", ()) or ():
+            found = _discover_detail(item)
+            if found:
+                return found
+        current = current.__cause__
+    return None
+
+
 def _scan_error_text(exc: Exception) -> str:
     """Text for the CLI panel.
 
-    ``str(exc)`` stays the initialize failure. ``discover_message`` is set
-    only for a discover fallback, and scan logs do not read it.
+    ``str(exc)`` stays the outer error. ``discover_message`` is not part of
+    that string, so scan logs do not record the server text.
     """
-    detail = getattr(exc, "discover_message", None)
+    detail = _discover_detail(exc)
     if not detail:
         return str(exc)
     return f"{exc}; server/discover rejected with: {detail}"

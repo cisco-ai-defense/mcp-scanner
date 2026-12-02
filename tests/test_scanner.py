@@ -1641,6 +1641,62 @@ async def test_scan_remote_tools_error_log_omits_discover_text(
 
 
 @pytest.mark.asyncio
+async def test_connection_wrapper_panel_keeps_discover_message(
+    config, caplog, monkeypatch
+):
+    """MCPConnectionError wraps the initialize error and drops discover_message."""
+    from mcpscanner.cli import _display_scan_error
+
+    scanner = Scanner(config)
+    secret = "token=SECRET"
+    init_error = _mcp_error(-32603, "connection reset")
+    init_error.discover_message = secret
+
+    async def negotiate(session, legacy_stdio=False, legacy_http=False):
+        raise init_error
+
+    monkeypatch.setattr(scanner, "_negotiate_mcp_session", negotiate)
+    mock_httpx = MagicMock()
+    mock_httpx.is_closed = False
+    mock_httpx.aclose = AsyncMock()
+    mock_context = AsyncMock()
+    mock_context.__aenter__.return_value = (AsyncMock(), AsyncMock(), None)
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.create_mcp_http_client", lambda *a, **k: mock_httpx
+    )
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.streamable_http_client", lambda *a, **k: mock_context
+    )
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.ClientSession", lambda *a, **k: AsyncMock()
+    )
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.ERROR, logger="mcpscanner.core.scanner"):
+        with pytest.raises(MCPConnectionError) as raised:
+            await scanner.scan_remote_server_tools(
+                "http://127.0.0.1:9/mcp", analyzers=[AnalyzerEnum.YARA]
+            )
+
+    assert secret not in str(raised.value)
+    assert all(
+        secret not in record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    )
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert secret in str(printed[0])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "code, message",
     [
