@@ -1351,7 +1351,19 @@ async def test_listing_uri_with_threat_stays_unsafe(config):
     assert capped[0]["analyzer_errors"] == []
     coverage = capped[0]["findings"]["mcp_analyzer"]["errors"][0]
     assert coverage["error_type"] == "CoverageLimitExceeded"
+    assert "observed 20" in coverage["detail"]
+    assert "limit 5" in coverage["detail"]
     assert "secret-token" not in coverage["detail"]
+    threatened = [
+        item
+        for item in unsafe
+        if item["resource_name"] == "resource template discovery"
+        and "mcp_analyzer" not in item["findings"]
+    ]
+    assert len(threatened) == 1
+    yara = threatened[0]["findings"]["yara_analyzer"]
+    assert yara["severity"] == "HIGH"
+    assert yara["total_findings"] == 1
     assert incomplete[0]["resource_name"] == "resource template discovery"
     assert "mcp_analyzer" not in incomplete[0]["findings"]
     assert "secret-token" not in incomplete[0]["analyzer_errors"][0]["detail"]
