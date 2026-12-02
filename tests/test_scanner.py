@@ -1525,7 +1525,6 @@ def test_should_fallback_to_initialize_rejects_modern_http_errors(
         ),
         (_mcp_error(32600, "Session terminated"), True),
         (_mcp_error(32600, "Invalid request"), False),
-        (SimpleNamespace(http_status=400, error={"message": ""}), True),
     ],
     ids=[
         "request-timeout",
@@ -1537,7 +1536,6 @@ def test_should_fallback_to_initialize_rejects_modern_http_errors(
         "dict-32021",
         "session-terminated",
         "32600-other-message",
-        "http-400-empty-body",
     ],
 )
 def test_should_fallback_to_initialize_narrow_legacy_http(config, error, expected):

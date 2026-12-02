@@ -1272,43 +1272,20 @@ class Scanner:
         return code, rpc_error
 
     @staticmethod
-    def _discover_http_status(error: Exception, rpc_error: Any) -> Optional[int]:
-        """HTTP status if the caller attached one. ``MCPError`` does not."""
-        for source in (error, rpc_error):
-            if isinstance(source, dict):
-                values = (source.get("http_status"), source.get("status_code"))
-            elif source is None:
-                continue
-            else:
-                values = (
-                    getattr(source, "http_status", None),
-                    getattr(source, "status_code", None),
-                )
-            for value in values:
-                if isinstance(value, int):
-                    return value
-        return None
-
-    @staticmethod
     def _is_legacy_http_400_rejection(
         error: Exception, code: Any, rpc_error: Any
     ) -> bool:
-        """True for a legacy HTTP 400-style ``server/discover`` rejection.
+        """True for a legacy HTTP ``-32600`` that #296 fell back on.
 
         ``MCPError`` has no HTTP status. The streamable HTTP client keeps a
         JSON-RPC body, and rewrites an empty or non-JSON body to ``-32603``
-        (``Server returned an error response``), which is indistinguishable
-        from a real internal error, so that code does not fall back. When a
-        status is present anyway, HTTP 400 with no JSON-RPC code is that
-        empty or unknown body. A ``-32600`` falls back only for the two
+        (``Server returned an error response``) for a 400 and for a 500, so
+        that code stays fatal. A ``-32600`` falls back only for the two
         messages #296 accepted, and only when ``data`` is empty: ``Bad
         Request: Missing session ID``, or a message that starts with ``Bad
         Request: Unsupported protocol version: ``.
         """
-        status = Scanner._discover_http_status(error, rpc_error)
-        if status == 400 and code is None:
-            return True
-        if code != -32600 or status not in (None, 400):
+        if code != -32600:
             return False
         message, data = Scanner._rpc_message_and_data(error, rpc_error)
         return data in (None, "") and (
