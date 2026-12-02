@@ -849,22 +849,21 @@ async def scan_resource_endpoint(
         )
 
 
-def _infrastructure_diagnostics(result: Any) -> Optional[List[Dict[str, str]]]:
-    """Safe MCP diagnostics when a result has no threat findings.
+_TEMPLATE_DISCOVERY_URI = "resources/templates/list"
 
-    Returns None when the result includes a non-infrastructure finding.
-    An empty list means there is no infrastructure finding to copy.
-    Exception text is not included; the finding summary already keeps
-    only the error type.
+
+def _infrastructure_diagnostics(result: Any) -> List[Dict[str, str]]:
+    """Copy infrastructure findings into analyzer_errors.
+
+    Threat findings stay in the grouped findings. The diagnostic is still
+    attached when both are present. Exception text is not included; the
+    finding summary already keeps only the error type.
     """
     findings = list(getattr(result, "findings", None) or [])
-    if any(
-        getattr(finding, "threat_category", None) != "ANALYZER INFRASTRUCTURE"
-        for finding in findings
-    ):
-        return None
     diagnostics: List[Dict[str, str]] = []
     for finding in findings:
+        if getattr(finding, "threat_category", None) != "ANALYZER INFRASTRUCTURE":
+            continue
         details = dict(getattr(finding, "details", None) or {})
         entry = {
             "analyzer": str(getattr(finding, "analyzer", None) or "MCP"),
@@ -879,9 +878,11 @@ def _infrastructure_diagnostics(result: Any) -> Optional[List[Dict[str, str]]]:
 
 
 def _resource_response_safety(result: Any) -> Optional[bool]:
-    """Count a listing failure as incomplete coverage, not an unsafe resource."""
-    diagnostics = _infrastructure_diagnostics(result)
-    if diagnostics:
+    """Count a failed template listing as incomplete coverage.
+
+    A resource body that only hit a size cap keeps its own safety value.
+    """
+    if getattr(result, "resource_uri", None) == _TEMPLATE_DISCOVERY_URI:
         return None
     return result.is_safe
 
@@ -889,8 +890,7 @@ def _resource_response_safety(result: Any) -> Optional[bool]:
 def _resource_response_errors(result: Any) -> List[Dict[str, str]]:
     """Keep the MCP diagnostic on the response when findings are grouped away."""
     errors = [dict(item) for item in (result.analyzer_errors or [])]
-    diagnostics = _infrastructure_diagnostics(result) or []
-    errors.extend(diagnostics)
+    errors.extend(_infrastructure_diagnostics(result))
     return errors
 
 

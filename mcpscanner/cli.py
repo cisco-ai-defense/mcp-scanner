@@ -1013,15 +1013,11 @@ def _is_template_discovery(result: Dict[str, Any]) -> bool:
 
 
 def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
-    findings = result.get("findings") or []
-    if not findings:
-        return []
-    if any(
-        finding.get("threat_category") != "ANALYZER INFRASTRUCTURE"
-        for finding in findings
-    ):
-        return []
-    return findings
+    return [
+        finding
+        for finding in (result.get("findings") or [])
+        if finding.get("threat_category") == "ANALYZER INFRASTRUCTURE"
+    ]
 
 
 def _resource_display_name(result: Dict[str, Any]) -> str:
@@ -1070,12 +1066,12 @@ def display_resource_results(
     unsafe_resources = [
         r
         for r in results
-        if r.get("is_safe") is False and not _infrastructure_findings(r)
+        if r.get("is_safe") is False and not _is_template_discovery(r)
     ]
     incomplete_resources = [
         r
         for r in results
-        if r.get("is_safe") is None or _infrastructure_findings(r)
+        if r.get("is_safe") is None or _is_template_discovery(r)
     ]
 
     print(f"Safe resources: {len(safe_resources)}")
@@ -1101,6 +1097,11 @@ def display_resource_results(
 
             findings = resource.get("findings", [])
             print(f"   Findings: {len(findings)}")
+            if not detailed:
+                for finding in _infrastructure_findings(resource):
+                    summary = finding.get("summary") or ""
+                    if summary:
+                        print(f"   {summary}")
 
             if detailed and findings:
                 for j, finding in enumerate(findings, 1):

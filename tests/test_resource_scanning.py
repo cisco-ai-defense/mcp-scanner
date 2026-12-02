@@ -1211,6 +1211,66 @@ async def test_bulk_api_counts_template_discovery_as_incomplete(config):
 
 
 @pytest.mark.asyncio
+async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.analyzers.base import SecurityFinding
+    from mcpscanner.core.models import ResourceScanRequest
+    from mcpscanner.core.result import ResourceScanResult
+    from mcpscanner.core.scanner import CoverageLimitExceeded, McpError
+
+    scanner = Scanner(config)
+    capped = scanner._resource_coverage_limit_result(
+        "note://body",
+        "note",
+        "text/plain",
+        CoverageLimitExceeded(
+            "body too large secret-token",
+            observed=20,
+            limit=5,
+        ),
+    )
+    threat = SecurityFinding(
+        severity="HIGH",
+        summary="Threat detected",
+        analyzer="YARA",
+        threat_category="PROMPT INJECTION",
+        details={},
+    )
+    listing = scanner._template_discovery_failure_result(
+        McpError(code=-32603, message="Internal error secret-token")
+    )
+    mixed = ResourceScanResult(
+        resource_uri="note://mixed",
+        resource_name="mixed",
+        resource_mime_type="text/plain",
+        status="partial",
+        analyzers=[AnalyzerEnum.YARA],
+        findings=[threat, listing.findings[0]],
+    )
+    request = ResourceScanRequest(
+        server_url="https://example.com/mcp",
+        analyzers=[AnalyzerEnum.YARA],
+    )
+    scanner.scan_remote_server_resources = AsyncMock(
+        return_value=[capped, mixed]
+    )
+    scanner.get_custom_analyzers = lambda: []
+
+    response = await scan_all_resources_endpoint(
+        request, SimpleNamespace(headers={}), lambda analyzers: scanner
+    )
+    by_uri = {item["resource_uri"]: item for item in response["resources"]}
+    assert response["unsafe_resources"] == 2
+    assert response["incomplete_resources"] == 0
+    assert by_uri["note://body"]["is_safe"] is False
+    diagnostic = by_uri["note://mixed"]["analyzer_errors"][0]
+    assert diagnostic["error_type"] == "MCPError"
+    assert diagnostic["error_code"] == "-32603"
+    assert "secret-token" not in diagnostic["detail"]
+    assert by_uri["note://mixed"]["is_safe"] is False
+
+
+@pytest.mark.asyncio
 async def test_empty_template_cursor_requests_the_next_page(config):
     scanner = Scanner(config)
     session = AsyncMock()
