@@ -1263,6 +1263,10 @@ async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
     assert response["unsafe_resources"] == 2
     assert response["incomplete_resources"] == 0
     assert by_uri["note://body"]["is_safe"] is False
+    coverage = by_uri["note://body"]["findings"]["mcp_analyzer"]["errors"][0]
+    assert coverage["error_type"] == "CoverageLimitExceeded"
+    assert "secret-token" not in coverage["detail"]
+    assert "limit 5" in coverage["detail"]
     diagnostic = by_uri["note://mixed"]["analyzer_errors"][0]
     assert diagnostic["error_type"] == "MCPError"
     assert diagnostic["error_code"] == "-32603"
@@ -1496,3 +1500,54 @@ def test_cli_discovery_failure_is_incomplete_not_a_template_scan():
     assert "Template listing did not finish." in printed
     assert "MCPError during analysis" in printed
     assert "Template descriptions:" not in printed
+
+
+def test_cli_table_and_payload_count_discovery_as_unknown(config, monkeypatch):
+    import io
+    import sys
+    from contextlib import redirect_stdout
+
+    from mcpscanner.cli import (
+        _cli_resource_is_safe,
+        display_resource_results_table,
+    )
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    failed = scanner._template_discovery_failure_result(
+        McpError(code=-32601, message="Method not found secret-token")
+    )
+    payload = {
+        "resource_name": failed.resource_name,
+        "resource_uri": failed.resource_uri,
+        "resource_mime_type": failed.resource_mime_type,
+        "is_template": True,
+        "status": failed.status,
+        "is_safe": failed.is_safe,
+        "findings": [
+            {
+                "summary": finding.summary,
+                "threat_category": finding.threat_category,
+                "details": finding.details,
+            }
+            for finding in failed.findings
+        ],
+    }
+    assert _cli_resource_is_safe(failed) is None
+    assert _cli_resource_is_safe(payload) is None
+    assert "secret-token" not in failed.findings[0].summary
+
+    rows = []
+
+    def tabulate(data, **kwargs):
+        rows.extend(data)
+        return "table"
+
+    monkeypatch.setitem(sys.modules, "tabulate", SimpleNamespace(tabulate=tabulate))
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        display_resource_results_table([payload], "https://example.com/mcp")
+    printed = buffer.getvalue()
+    assert rows[0][4] == "MCPError"
+    assert "0 unsafe" in printed
+    assert "1 unknown" in printed

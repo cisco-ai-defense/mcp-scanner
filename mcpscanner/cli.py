@@ -876,7 +876,7 @@ def display_resource_results_table(
         status = result.get("status", "unknown")
 
         if status in {"completed", "partial"}:
-            status_icon = _safety_status_icon(result.get("is_safe"))
+            status_icon = _safety_status_icon(_cli_resource_is_safe(result))
         elif status == "skipped":
             status_icon = _status_marker("⏭️", "[SKIPPED]")
         else:
@@ -886,11 +886,7 @@ def display_resource_results_table(
         uri = result.get("resource_uri", "N/A")
         uri_short = uri[:40] + "..." if len(uri) > 40 else uri
         mime_type = result.get("resource_mime_type", "unknown")
-        findings_count = (
-            len(result.get("findings", []))
-            if status in {"completed", "partial"}
-            else "-"
-        )
+        findings_count = _resource_table_findings(result)
 
         table_data.append(
             [status_icon, resource_name, uri_short, mime_type, findings_count, status]
@@ -904,9 +900,9 @@ def display_resource_results_table(
     partial = [r for r in results if r.get("status") == "partial"]
     skipped = [r for r in results if r.get("status") == "skipped"]
     failed = [r for r in results if r.get("status") == "failed"]
-    safe = sum(1 for r in results if r.get("is_safe") is True)
-    unsafe = sum(1 for r in results if r.get("is_safe") is False)
-    unknown = sum(1 for r in results if r.get("is_safe") is None)
+    safe = sum(1 for r in results if _cli_resource_is_safe(r) is True)
+    unsafe = sum(1 for r in results if _cli_resource_is_safe(r) is False)
+    unknown = sum(1 for r in results if _cli_resource_is_safe(r) is None)
 
     print(
         f"\n📊 Summary: {len(results)} total | {len(completed)} completed | {len(partial)} partial | {len(skipped)} skipped | {len(failed)} failed"
@@ -1009,7 +1005,32 @@ _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
 
 def _is_template_discovery(result: Dict[str, Any]) -> bool:
     """The synthetic row for a failed resources/templates/list call."""
-    return result.get("resource_uri") == _TEMPLATE_DISCOVERY_URI
+    uri = result.get("resource_uri") if isinstance(result, dict) else None
+    if uri is None:
+        uri = getattr(result, "resource_uri", None)
+    return uri == _TEMPLATE_DISCOVERY_URI
+
+
+def _cli_resource_is_safe(result: Any) -> Optional[bool]:
+    """Public safety. A failed template listing is incomplete coverage."""
+    if _is_template_discovery(result):
+        return None
+    if isinstance(result, dict):
+        return result.get("is_safe")
+    return getattr(result, "is_safe", None)
+
+
+def _resource_table_findings(result: Dict[str, Any]) -> Any:
+    """Finding cell. A failed listing shows the error type instead of a dash."""
+    status = result.get("status", "unknown")
+    if status in {"completed", "partial"}:
+        return len(result.get("findings") or [])
+    if _is_template_discovery(result):
+        for finding in _infrastructure_findings(result):
+            error_type = (finding.get("details") or {}).get("error_type")
+            if error_type:
+                return str(error_type)
+    return "-"
 
 
 def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1062,16 +1083,10 @@ def display_resource_results(
     print(f"Skipped: {len(skipped)}")
     print(f"Failed: {len(failed)}")
 
-    safe_resources = [r for r in results if r.get("is_safe") is True]
-    unsafe_resources = [
-        r
-        for r in results
-        if r.get("is_safe") is False and not _is_template_discovery(r)
-    ]
+    safe_resources = [r for r in results if _cli_resource_is_safe(r) is True]
+    unsafe_resources = [r for r in results if _cli_resource_is_safe(r) is False]
     incomplete_resources = [
-        r
-        for r in results
-        if r.get("is_safe") is None or _is_template_discovery(r)
+        r for r in results if _cli_resource_is_safe(r) is None
     ]
 
     print(f"Safe resources: {len(safe_resources)}")
@@ -2411,7 +2426,7 @@ async def main():
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
                         "status": result.status,
-                        "is_safe": result.is_safe,
+                        "is_safe": _cli_resource_is_safe(result),
                         "analyzer_errors": result.analyzer_errors,
                         "findings": [
                             {
@@ -2447,7 +2462,7 @@ async def main():
                         "resource_mime_type": r.resource_mime_type,
                         "is_template": getattr(r, "is_template", False),
                         "status": r.status,
-                        "is_safe": r.is_safe,
+                        "is_safe": _cli_resource_is_safe(r),
                         "analyzer_errors": r.analyzer_errors,
                         "findings": [
                             {

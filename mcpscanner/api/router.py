@@ -812,6 +812,7 @@ async def scan_resource_endpoint(
 
         # Convert result to API format using helper function
         grouped_findings = _group_findings_for_api(result, scanner)
+        _attach_infrastructure_findings(grouped_findings, result)
 
         response = {
             "server_url": request.server_url,
@@ -894,6 +895,21 @@ def _resource_response_errors(result: Any) -> List[Dict[str, str]]:
     return errors
 
 
+def _attach_infrastructure_findings(
+    grouped: Dict[str, Any], result: Any
+) -> None:
+    """Keep a size-cap or listing failure visible inside grouped findings."""
+    diagnostics = _infrastructure_diagnostics(result)
+    if not diagnostics:
+        return
+    grouped["mcp_analyzer"] = {
+        "severity": "UNKNOWN",
+        "total_findings": len(diagnostics),
+        "status": "error",
+        "errors": diagnostics,
+    }
+
+
 @router.post(
     "/scan-all-resources",
     response_model=dict,
@@ -952,6 +968,7 @@ async def scan_all_resources_endpoint(
             if result.status in {"completed", "partial", "failed"}:
                 # Use helper function to group findings
                 grouped_findings = _group_findings_for_api(result, scanner)
+                _attach_infrastructure_findings(grouped_findings, result)
 
                 resource_entry = {
                     "resource_uri": result.resource_uri,
