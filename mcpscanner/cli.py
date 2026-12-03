@@ -1035,10 +1035,17 @@ def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def _template_metadata_analyzed(result: Dict[str, Any]) -> bool:
+    """True when analyzers ran on the template's advertised metadata."""
+    return result.get("status") in {"completed", "partial"}
+
+
 def _resource_display_name(result: Dict[str, Any]) -> str:
     """Label a template so its description scan is not read as a body scan."""
     name = result.get("resource_name") or "Unknown"
     if result.get("is_template") and not _is_template_discovery(result):
+        if result.get("status") == "skipped":
+            return f"{name} (template skipped)"
         return f"{name} (template description)"
     return name
 
@@ -1048,8 +1055,10 @@ def _print_resource_identity(resource: Dict[str, Any]) -> None:
     print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
     if _is_template_discovery(resource):
         print("   Template listing did not finish.")
-    elif resource.get("is_template"):
+    elif resource.get("is_template") and _template_metadata_analyzed(resource):
         print("   Scanned template metadata; the resource body was not read.")
+    elif resource.get("is_template"):
+        print("   Template metadata was not scanned.")
 
 
 def display_resource_results(
@@ -1089,7 +1098,9 @@ def display_resource_results(
     template_count = sum(
         1
         for r in results
-        if r.get("is_template") and not _is_template_discovery(r)
+        if r.get("is_template")
+        and not _is_template_discovery(r)
+        and _template_metadata_analyzed(r)
     )
     if template_count:
         print(

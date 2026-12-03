@@ -3720,11 +3720,22 @@ class Scanner:
 
     @staticmethod
     def _template_analysis_text(
-        name: str, uri_template: str, description: str
+        name: str, uri_template: str, description: str, title: str = ""
     ) -> str:
-        """Client-visible template text. The body behind the URI is not read."""
+        """Client-visible template text. The body behind the URI is not read.
+
+        ``title`` is the optional display string clients show in place of
+        ``name``. It is included with the name, URI, and description, and
+        the combined text stays under the same character budget.
+        """
         parts = []
-        for value in (name, uri_template, description):
+        name_text = str(name or "").strip()
+        title_text = str(title or "").strip()
+        if name_text:
+            parts.append(name_text)
+        if title_text and title_text != name_text:
+            parts.append(title_text)
+        for value in (uri_template, description):
             text = str(value or "").strip()
             if text:
                 parts.append(text)
@@ -3856,9 +3867,9 @@ class Scanner:
         """Scan the advertised metadata of each resource template.
 
         A template URI has unfilled parameters, so there is no body to read.
-        Analyzers see the client-visible name, URI template, and description
-        as text/plain. The advertised body MIME does not skip that text when
-        text/plain is allowed.
+        Analyzers see the client-visible name, display title, URI template,
+        and description as text/plain. The advertised body MIME does not
+        skip that text when text/plain is allowed.
         """
         aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
         if remaining is None:
@@ -3879,12 +3890,13 @@ class Scanner:
                 continue
             name = getattr(template, "name", None) or ""
             description = getattr(template, "description", None) or ""
+            title = self._sdk_field(template, "title", "title") or ""
             mime = (
                 self._normalize_mime_type(self._advertised_resource_mime(template))
                 or "unknown"
             )
             analysis_text = self._template_analysis_text(
-                name, uri_template, description
+                name, uri_template, description, title
             )
             if not descriptions_allowed or not analysis_text:
                 results.append(
