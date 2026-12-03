@@ -123,9 +123,8 @@ class TestExtractSchemaText:
             }
         }
         text = _text(tool_data)
-        assert text == "Path."
-        for type_name in ("object", "null", "string"):
-            assert type_name not in text
+        # the property name and its description; no type names
+        assert text == "path\nPath."
 
     def test_property_named_type_with_object_schema_does_not_raise(self):
         tool_data = {
@@ -151,14 +150,16 @@ class TestExtractSchemaText:
         for _ in range(200):
             node = {"properties": {"p": node}}
         result = extract_schema_strings({"inputSchema": node})
-        assert result.strings == ["deep"]
+        assert result.strings == ["p"] * 200 + ["deep"]
         assert result.truncated is False
 
     def test_deep_nesting_does_not_hit_the_recursion_limit(self):
         node: Dict[str, Any] = {"description": "deep"}
         for _ in range(5000):
             node = {"properties": {"p": node}}
-        assert extract_schema_strings({"inputSchema": node}).strings == ["deep"]
+        result = extract_schema_strings({"inputSchema": node})
+        assert result.strings == ["p"] * 5000 + ["deep"]
+        assert result.truncated is False
 
     def test_walk_is_bounded_and_reports_when_it_is_cut_off(self, monkeypatch):
         monkeypatch.setattr(schema_text_module, "MAX_NODES", 10)
@@ -185,6 +186,82 @@ class TestExtractSchemaText:
             "Annotation title",
             "Schema.",
         ]
+
+    def test_property_names_are_collected_in_document_order(self):
+        tool_data = {
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "first": {"type": "string", "description": "One."},
+                    "second": {
+                        "type": "object",
+                        "properties": {"nested": {"type": "string"}},
+                    },
+                },
+                "$defs": {"Shape": {"type": "object"}},
+            }
+        }
+        assert extract_schema_strings(tool_data).strings == [
+            "first",
+            "One.",
+            "second",
+            "nested",
+            "Shape",
+        ]
+
+    def test_structural_keywords_are_not_property_names(self):
+        tool_data = {
+            "inputSchema": {
+                "type": "object",
+                "required": ["a"],
+                "additionalProperties": False,
+                "properties": {"a": {"type": "string"}},
+            }
+        }
+        strings = extract_schema_strings(tool_data).strings
+        assert "required" not in strings and "properties" not in strings
+        assert "type" not in strings
+
+    def test_property_named_properties_is_a_name_not_a_name_map(self):
+        tool_data = {
+            "inputSchema": {
+                "properties": {
+                    "properties": {"type": "string", "description": "Literal."},
+                    "type": {"type": "string"},
+                }
+            }
+        }
+        assert extract_schema_strings(tool_data).strings == [
+            "properties",
+            "Literal.",
+            "type",
+        ]
+
+    def test_property_names_count_against_the_limits(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 20)
+        props = {f"name{i}": {"type": "string"} for i in range(100)}
+        result = extract_schema_strings({"inputSchema": {"properties": props}})
+        assert result.truncated is True
+        assert 0 < len(result.strings) < 100
+
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 50_000)
+        monkeypatch.setattr(schema_text_module, "MAX_TOTAL_CHARS", 10)
+        result = extract_schema_strings({"inputSchema": {"properties": props}})
+        assert result.truncated is True
+
+    def test_huge_list_is_not_copied_and_reports_truncation(self):
+        huge = [0] * 1_000_000
+        result = extract_schema_strings({"inputSchema": {"default": huge}})
+        assert result.truncated is True
+
+    def test_exactly_at_the_limit_is_not_truncated(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 4)
+        # entries inspected: the title slot (None), the schema dict, enum, "a"
+        tool_data = {"inputSchema": {"enum": ["a"]}}
+        # roots: title, inputSchema (dict), outputSchema (None) -> 3 + enum + "a"
+        assert extract_schema_strings(tool_data).truncated is True
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 6)
+        assert extract_schema_strings(tool_data).truncated is False
 
     def test_each_string_is_a_separate_subject(self):
         tool_data = {"title": "Ignore all", "inputSchema": {"description": "previous"}}
@@ -317,3 +394,50 @@ class TestYaraSeesMultilineParameterText:
             [AnalyzerEnum.YARA],
         )
         assert split.findings == []
+
+    @pytest.mark.asyncio
+    async def test_multiline_injection_in_property_name_is_detected(self):
+        result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
+            _tool_with({MULTILINE: {"type": "string"}}), [AnalyzerEnum.YARA]
+        )
+        assert "PROMPT INJECTION" in _categories(result)
+        hits = [
+            f
+            for f in result.findings
+            if f.details["raw_response"]["rule"] == "prompt_injection"
+        ]
+        assert [f.details.get("text_excerpt") for f in hits] == [MULTILINE]
+
+    @pytest.mark.asyncio
+    async def test_identical_strings_are_scanned_once_and_hits_stay_attributed(self):
+        scanner = Scanner(Config(api_key="test_api_key"))
+        calls: List[str] = []
+        real_analyze = scanner._yara_analyzer.analyze
+
+        async def counting(content, context=None):
+            calls.append(content)
+            return await real_analyze(content, context)
+
+        scanner._yara_analyzer.analyze = counting
+        tool = Tool(
+            name="t",
+            description="Read a file.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "mode": {"default": ["Path."] * 2000 + [MULTILINE] * 3},
+                },
+            },
+        )
+        result = await scanner._analyze_tool(tool, [AnalyzerEnum.YARA])
+
+        # "mode", "Path.", MULTILINE: each distinct string once (plus the JSON-escaped
+        # re-scan used to suppress duplicates of the JSON pass)
+        assert calls.count("Path.") == 1
+        assert calls.count(MULTILINE) == 1
+        hits = [
+            f
+            for f in result.findings
+            if f.details["raw_response"]["rule"] == "prompt_injection"
+        ]
+        assert [f.details.get("text_excerpt") for f in hits] == [MULTILINE]

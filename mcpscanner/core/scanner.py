@@ -1478,14 +1478,13 @@ class Scanner:
         a hit for the same rule in another.
         """
         findings: List[SecurityFinding] = []
-        seen: Set[tuple] = set()
-        for text in strings:
+        # Identical strings (a long default array of one value) are scanned once.
+        # Each distinct string is still its own subject, so excerpts and hits stay
+        # attributed to the string that matched.
+        for text in dict.fromkeys(strings):
             escaped_rules: Optional[Set[Optional[str]]] = None
             for finding in await self._yara_analyzer.analyze(text, context):
                 rule = finding.details.get("raw_response", {}).get("rule")
-                if (rule, text) in seen:
-                    continue
-                seen.add((rule, text))
                 if rule in reported_rules:
                     if escaped_rules is None:
                         escaped_rules = {

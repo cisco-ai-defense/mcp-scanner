@@ -24,7 +24,7 @@ blob in which newlines and non-ASCII characters have been rewritten as ``\\n`` a
 ``\\uXXXX``.
 """
 
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 # The only strings dropped are the seven JSON Schema type names. Anything else under
 # ``type`` (or any other keyword) is kept: a server can put arbitrary text there and
@@ -33,10 +33,23 @@ _JSON_SCHEMA_TYPES = frozenset(
     {"string", "number", "integer", "boolean", "object", "array", "null"}
 )
 _SCHEMA_KEYS = ("inputSchema", "outputSchema")
+# Keywords whose value maps a *name* to a schema. The names are text the model
+# reads (a parameter called "Ignore\nall previous instructions..."), so the keys
+# are extracted as strings. Other keys (``type``, ``required``, ...) are structure.
+_NAME_MAP_KEYS = frozenset(
+    {
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+    }
+)
 
 # The walk is iterative, so nesting depth is not a limit. A hostile server can still
-# send an enormous schema, so the walk is bounded by node count and by the total
-# size of the text it keeps. Hitting either bound is reported to the caller instead
+# send an enormous schema, so the walk is bounded by the number of entries it
+# inspects (every key and value, strings or not) and by the total size of the text
+# it keeps. Hitting either bound is reported to the caller instead
 # of silently dropping the rest.
 MAX_NODES = 50_000
 MAX_TOTAL_CHARS = 1_000_000
@@ -55,26 +68,40 @@ class SchemaText(NamedTuple):
     truncated: bool
 
 
+# One walk step: (item, item is a name map, item is a structural JSON Schema type
+# name that must not be kept as text).
+_Entry = Tuple[Any, bool, bool]
+
+
 def _is_json_schema_type_name(value: Any) -> bool:
     return isinstance(value, str) and value in _JSON_SCHEMA_TYPES
 
 
-def _children(node: Any) -> List[Any]:
-    """Return the values to visit below a dict or list node, in document order."""
+def _entries(node: Any, is_name_map: bool) -> Iterator[_Entry]:
+    """Yield the entries below a dict or list node lazily, in document order.
+
+    Nothing is copied, so a huge list can be abandoned part-way once the caller's
+    budget runs out.
+    """
     if isinstance(node, dict):
-        out: List[Any] = []
         for key, value in node.items():
-            if key == "type" and _is_json_schema_type_name(value):
-                continue
-            if key == "type" and isinstance(value, (list, tuple)):
+            if is_name_map:
+                # A property name is text; its value is a schema, not a name map.
+                yield key, False, False
+                yield value, False, False
+            elif key == "type" and isinstance(value, (list, tuple)):
                 # A union such as ["string", "null"] must not be treated as a
                 # single set member (lists are unhashable). Skip only the
                 # recognized type names; keep and walk anything else.
-                out.extend(v for v in value if not _is_json_schema_type_name(v))
-                continue
-            out.append(value)
-        return out
-    return list(node)
+                for item in value:
+                    yield item, False, _is_json_schema_type_name(item)
+            elif key == "type" and _is_json_schema_type_name(value):
+                yield value, False, True
+            else:
+                yield value, key in _NAME_MAP_KEYS and isinstance(value, dict), False
+    else:
+        for item in node:
+            yield item, False, False
 
 
 def _roots(tool_data: Dict[str, Any]) -> List[Any]:
@@ -103,8 +130,11 @@ def extract_schema_strings(tool_data: Optional[Dict[str, Any]]) -> SchemaText:
     Returns:
         A :class:`SchemaText`. Each string is kept separate so that a rule cannot
         match across two fields, and keeps its original characters (a newline stays
-        a newline). The walk is iterative and bounded by ``MAX_NODES`` and
-        ``MAX_TOTAL_CHARS``; ``truncated`` is set if either was reached.
+        a newline). Property names (the keys under ``properties`` and the other
+        name maps) are included as strings of their own. The walk is iterative and
+        lazy, and every entry it inspects counts against ``MAX_NODES``; the kept
+        text counts against ``MAX_TOTAL_CHARS``. ``truncated`` is set when either
+        limit stopped the walk with entries still unread.
     """
     strings: List[str] = []
     if not tool_data:
@@ -112,21 +142,24 @@ def extract_schema_strings(tool_data: Optional[Dict[str, Any]]) -> SchemaText:
 
     nodes = 0
     chars = 0
-    # Reversed so that popping from the end visits siblings in document order.
-    stack: List[Any] = list(reversed(_roots(tool_data)))
+    stack: List[Iterator[_Entry]] = [((r, False, False) for r in _roots(tool_data))]
     while stack:
-        node = stack.pop()
-        if not isinstance(node, (str, dict, list, tuple)):
+        entry = next(stack[-1], None)
+        if entry is None:
+            stack.pop()
             continue
         nodes += 1
         if nodes > MAX_NODES:
             return SchemaText(strings, True)
-        if isinstance(node, str):
-            if node.strip():
-                chars += len(node)
+        item, is_name_map, skip = entry
+        if skip:
+            continue
+        if isinstance(item, str):
+            if item.strip():
+                chars += len(item)
                 if chars > MAX_TOTAL_CHARS:
                     return SchemaText(strings, True)
-                strings.append(node)
-        else:
-            stack.extend(reversed(_children(node)))
+                strings.append(item)
+        elif isinstance(item, (dict, list, tuple)):
+            stack.append(_entries(item, is_name_map))
     return SchemaText(strings, False)
