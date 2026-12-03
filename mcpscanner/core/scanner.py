@@ -27,7 +27,7 @@ import shlex
 import shutil
 import sys
 import warnings
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import httpx
 
 # MCP client imports
@@ -55,7 +55,7 @@ from ..config.constants import MCPScannerConstants
 from ..utils.analyzer_errors import build_infrastructure_error_finding
 from ..utils.logging_config import get_logger
 from ..utils.proxy_relay import is_hybrid_connector_id, prepare_mcp_dial
-from ..utils.schema_text import extract_schema_text
+from ..utils.schema_text import MAX_NODES, extract_schema_strings
 from ..utils.command_utils import (
     build_env_for_expansion,
     decide_windows_semantics,
@@ -65,7 +65,7 @@ from ..utils.command_utils import (
     resolve_executable_path,
 )
 from .analyzers.api_analyzer import ApiAnalyzer
-from .analyzers.base import BaseAnalyzer
+from .analyzers.base import BaseAnalyzer, SecurityFinding
 from .analyzers.llm_analyzer import LLMAnalyzer
 from .analyzers.meta_analyzer import MetaAnalyzer, apply_meta_analysis
 from .analyzers.yara_analyzer import YaraAnalyzer
@@ -98,6 +98,9 @@ from .result import (
 ScannerFactory = Callable[[List[AnalyzerEnum], Optional[str]], "Scanner"]
 
 logger = get_logger(__name__)
+
+# Longest slice of a matched schema string kept in a finding's details.
+_SCHEMA_EXCERPT_CHARS = 200
 
 
 class CoverageLimitExceeded(Exception):
@@ -1461,6 +1464,43 @@ class Scanner:
         )
         logger.error("%s analysis failed on %s: %s", label, content_type, error_type)
 
+    async def _scan_schema_strings(
+        self,
+        strings: List[str],
+        context: Dict[str, Any],
+        reported_rules: Set[Optional[str]],
+    ) -> List[SecurityFinding]:
+        """YARA-scan each schema string as written, skipping what the JSON pass saw.
+
+        A hit is dropped only when it is the same rule on the same string that the
+        JSON-escaped pass already reported. That is checked by scanning the string's
+        JSON-escaped form on its own, so a hit for a rule in one parameter never hides
+        a hit for the same rule in another.
+        """
+        findings: List[SecurityFinding] = []
+        seen: Set[tuple] = set()
+        for text in strings:
+            escaped_rules: Optional[Set[Optional[str]]] = None
+            for finding in await self._yara_analyzer.analyze(text, context):
+                rule = finding.details.get("raw_response", {}).get("rule")
+                if (rule, text) in seen:
+                    continue
+                seen.add((rule, text))
+                if rule in reported_rules:
+                    if escaped_rules is None:
+                        escaped_rules = {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in await self._yara_analyzer.analyze(
+                                json.dumps(text), context
+                            )
+                        }
+                    if rule in escaped_rules:
+                        continue
+                finding.analyzer = "YARA"
+                finding.details["text_excerpt"] = text[:_SCHEMA_EXCERPT_CHARS]
+                findings.append(finding)
+        return findings
+
     async def _analyze_tool(
         self,
         tool: MCPTool,
@@ -1483,9 +1523,9 @@ class Scanner:
         description = tool.description
         tool_json = tool.model_dump_json(by_alias=True)
         tool_data = json.loads(tool_json)
-        # Parameter descriptions, titles, enum members and defaults reach the model
+        # Titles, parameter descriptions, enum members and defaults reach the model
         # like the tool description does; keep them as plain text for YARA.
-        schema_text = extract_schema_text(tool_data)
+        schema_text = extract_schema_strings(tool_data)
 
         if AnalyzerEnum.SCHEMA in analyzers:
             try:
@@ -1547,22 +1587,31 @@ class Scanner:
                 # json.dumps() above rewrites a newline in a parameter description
                 # as a backslash followed by "n", so a rule that expects whitespace
                 # between words ("Ignore<newline>previous instructions") cannot match.
-                # Scan the schema text as written too, and skip rules the JSON
-                # pass already reported.
-                if schema_text:
-                    reported_rules = {
-                        f.details.get("raw_response", {}).get("rule")
-                        for f in yara_params_findings
-                    }
-                    yara_text_findings = await self._yara_analyzer.analyze(
-                        schema_text, yara_params_context
+                # Scan each schema string as written too, as its own subject so a
+                # rule cannot match across two fields.
+                if schema_text.strings:
+                    all_findings.extend(
+                        await self._scan_schema_strings(
+                            schema_text.strings,
+                            yara_params_context,
+                            {
+                                f.details.get("raw_response", {}).get("rule")
+                                for f in yara_params_findings
+                            },
+                        )
                     )
-                    for finding in yara_text_findings:
-                        rule = finding.details.get("raw_response", {}).get("rule")
-                        if rule in reported_rules:
-                            continue
-                        finding.analyzer = "YARA"
-                        all_findings.append(finding)
+                if schema_text.truncated:
+                    # Never let a clipped walk look like a complete clean scan.
+                    self._record_analyzer_error(
+                        analyzer_errors,
+                        "YARA",
+                        "parameters",
+                        CoverageLimitExceeded(
+                            "Schema text walk cut off at its node or size limit",
+                            observed=MAX_NODES,
+                            limit=MAX_NODES,
+                        ),
+                    )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "parameters", e
