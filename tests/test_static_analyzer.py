@@ -1301,7 +1301,7 @@ async def test_filtered_mime_title_is_scanned(tmp_path):
 
     assert any("subprocess.run" in content for content, _context in marker.seen)
     assert row["is_safe"] is False
-    assert row["status"] == "completed"
+    assert row["status"] == "partial"
     assert len(row["findings"]) == 1
 
 
@@ -1704,7 +1704,131 @@ async def test_filtered_mime_description_is_scanned(tmp_path):
 
     assert any("subprocess.run" in content for content, _context in marker.seen)
     assert row["is_safe"] is False
-    assert row["status"] == "completed"
+    assert row["status"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_meta_dropping_metadata_finding_keeps_excluded_body_incomplete(
+    tmp_path,
+):
+    """Removing a metadata finding must not mark an unscanned body safe."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
+    from mcpscanner.core.result import ResourceScanResult
+    from mcpscanner.core.scanner import Scanner
+
+    path = tmp_path / "resources.json"
+    path.write_text(
+        json.dumps(
+            {
+                "resources": [
+                    {
+                        "uri": "file:///data.bin",
+                        "name": "binary",
+                        "description": "subprocess.run(['id'])",
+                        "mimeType": "application/octet-stream",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    row = (
+        await StaticAnalyzer([MarkerAnalyzer()]).scan_resources_file(
+            path, allowed_mime_types=["text/plain"]
+        )
+    )[0]
+    scan_result = ResourceScanResult(
+        resource_uri=row["resource_uri"],
+        resource_name=row["resource_name"],
+        resource_mime_type=row["resource_mime_type"],
+        status=row["status"],
+        analyzers=row["analyzers"],
+        findings=row["findings"],
+        analyzer_errors=row["analyzer_errors"],
+        resource_description=row["resource_description"],
+        resource_text=row["resource_text"],
+        advertised_text=row["advertised_text"],
+    )
+    assert scan_result.is_safe is False
+    assert scan_result.status == "partial"
+
+    scanner = Scanner.__new__(Scanner)
+
+    async def _keep_all(findings, analyzers_used, entity_context):
+        return MetaAnalysisResult()
+
+    scanner._meta_analyzer = SimpleNamespace(analyze_findings=_keep_all)
+    kept = await scanner._meta_analyze_one_resource(
+        scan_result, asyncio.Semaphore(1)
+    )
+    assert kept.is_safe is False
+    assert kept.status == "partial"
+
+    async def _drop_first(findings, analyzers_used, entity_context):
+        return MetaAnalysisResult(
+            false_positives=[
+                {"_index": 0, "false_positive_reason": "benign"}
+            ]
+        )
+
+    scanner._meta_analyzer = SimpleNamespace(analyze_findings=_drop_first)
+    dropped = await scanner._meta_analyze_one_resource(
+        scan_result, asyncio.Semaphore(1)
+    )
+    assert dropped.findings == []
+    assert dropped.status == "partial"
+    assert dropped.is_safe is None
+
+
+@pytest.mark.asyncio
+async def test_partially_excluded_segments_stay_incomplete_when_clean(tmp_path):
+    """Scanning an allowed segment does not mark an excluded segment safe."""
+    path = tmp_path / "resources.json"
+    path.write_text(
+        json.dumps(
+            {
+                "resources": [
+                    {
+                        "uri": "file:///notes",
+                        "name": "notes",
+                        "description": "Operator notes",
+                        "mimeType": "text/plain",
+                    }
+                ],
+                "contents": [
+                    {
+                        "uri": "file:///notes",
+                        "mimeType": "text/plain",
+                        "text": "hello",
+                    },
+                    {
+                        "uri": "file:///notes",
+                        "mimeType": "application/octet-stream",
+                        "content": "UNREAD-BODY",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    marker = MarkerAnalyzer()
+
+    row = (
+        await StaticAnalyzer([marker]).scan_resources_file(
+            path, allowed_mime_types=["text/plain"]
+        )
+    )[0]
+
+    seen = "".join(content for content, _context in marker.seen)
+    assert "hello" in seen
+    assert "UNREAD-BODY" not in seen
+    assert row["resource_text"] == "hello"
+    assert row["findings"] == []
+    assert row["status"] == "partial"
+    assert row["is_safe"] is None
 
 
 @pytest.mark.asyncio

@@ -895,10 +895,10 @@ class Scanner:
 
     @staticmethod
     def _untrusted_meta_fits(parts: List[str], budget: int, extra: int = 0) -> bool:
-        """True when description, body, and advertised fields fit in one cap."""
+        """True when all untrusted context parts and headers fit in one cap."""
         present = [part for part in parts if part]
         if not present:
-            return True
+            return extra <= budget
         total = sum(len(part) for part in present)
         total += 2 * (len(present) - 1)
         total += extra
@@ -1051,7 +1051,10 @@ class Scanner:
 
         description = Scanner._meta_plain(result.tool_description)
         advertised = Scanner._meta_plain(getattr(result, "advertised_text", ""))
-        extra = len("\n**Advertised Fields:**\n") if advertised else 0
+        name = str(result.tool_name) if result.tool_name else "Unknown"
+        extra = len(f"**Tool:** {name}\n**Description:** ")
+        if advertised:
+            extra += len("\n**Advertised Fields:**\n")
         # An incomplete window can hide the evidence and drop a real finding.
         # Keep the findings instead of posting a partial context.
         if not Scanner._untrusted_meta_fits(
@@ -1114,7 +1117,10 @@ class Scanner:
         description = Scanner._meta_plain(getattr(result, "prompt_description", ""))
         messages = Scanner._meta_plain(getattr(result, "prompt_messages_text", ""))
         advertised = Scanner._meta_plain(getattr(result, "advertised_text", ""))
-        extra = len("\n**Advertised Fields:**\n") if advertised else 0
+        name = str(result.prompt_name) if result.prompt_name else "Unknown"
+        extra = len(f"**Prompt:** {name}\n**Description:** ")
+        if advertised:
+            extra += len("\n**Advertised Fields:**\n")
         if not Scanner._untrusted_meta_fits(
             [description, messages, advertised],
             MCPScannerConstants.MAX_PROMPT_BODY_CHARS,
@@ -1178,7 +1184,18 @@ class Scanner:
         description = Scanner._meta_plain(getattr(result, "resource_description", ""))
         body = Scanner._meta_plain(getattr(result, "resource_text", ""))
         advertised = Scanner._meta_plain(getattr(result, "advertised_text", ""))
-        extra = len(f"--- Content (first {len(body)} chars) ---\n") if body else 0
+        name = str(result.resource_name) if result.resource_name else "Unknown"
+        uri = str(result.resource_uri) if result.resource_uri else ""
+        mime_type = (
+            str(result.resource_mime_type) if result.resource_mime_type else ""
+        )
+        extra = len(f"**Resource:** {name}\n**Description:** ")
+        if body:
+            extra += len(f"--- Content (first {len(body)} chars) ---\n")
+        if uri:
+            extra += len("\n**URI:** ") + len(uri)
+        if mime_type:
+            extra += len("\n**MIME Type:** ") + len(mime_type)
         if advertised:
             extra += len("\n**Advertised Fields:**\n")
         if not Scanner._untrusted_meta_fits(

@@ -1622,6 +1622,49 @@ class TestResourceDescriptionForMeta:
         )
         assert seen["context"]["advertised"] == "title hidden instructions"
         assert "hello" in seen["context"]["description"]
+        assert seen["context"]["uri"] == result.resource_uri
+        assert seen["context"]["mime_type"] == result.resource_mime_type
+
+    def test_over_cap_uri_or_mime_skips_meta_and_retains_findings(self):
+        """URI and MIME type count toward the shared context budget."""
+        import asyncio
+
+        from mcpscanner.core.scanner import Scanner
+
+        called = {"n": 0}
+
+        async def _capture(findings, analyzers_used, entity_context):
+            called["n"] += 1
+            return MetaAnalysisResult(
+                false_positives=[
+                    {"_index": 0, "false_positive_reason": "benign"}
+                ]
+            )
+
+        scanner = Scanner.__new__(Scanner)
+        scanner._meta_analyzer = MagicMock()
+        scanner._meta_analyzer.analyze_findings = _capture
+
+        finding = _make_finding(summary="command execution")
+        long_uri = self._resource(description="short", text="ok")
+        long_uri.resource_uri = "file:///" + ("u" * 200_000)
+        long_uri.findings = [finding]
+        out_uri = asyncio.run(
+            scanner._meta_analyze_one_resource(long_uri, asyncio.Semaphore(1))
+        )
+        assert called["n"] == 0
+        assert out_uri.findings == [finding]
+        assert out_uri.meta_filtered_findings == []
+
+        long_mime = self._resource(description="", text="")
+        long_mime.resource_mime_type = "text/plain; x=" + ("m" * 120_000)
+        long_mime.findings = [finding]
+        out_mime = asyncio.run(
+            scanner._meta_analyze_one_resource(long_mime, asyncio.Semaphore(1))
+        )
+        assert called["n"] == 0
+        assert out_mime.findings == [finding]
+        assert out_mime.meta_filtered_findings == []
 
     def test_meta_path_threads_description_into_entity_context(self):
         """End-to-end: _run_meta_analysis_on_resource_results passes

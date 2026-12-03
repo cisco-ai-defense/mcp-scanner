@@ -258,13 +258,17 @@ class StaticAnalyzer:
 
     @staticmethod
     def _scan_outcome(
-        findings: List[SecurityFinding], outcome: Dict[str, Any]
+        findings: List[SecurityFinding],
+        outcome: Dict[str, Any],
+        incomplete_coverage: bool = False,
     ) -> Dict[str, Any]:
-        """Complete a static item without treating analyzer failure as safe."""
+        """Complete a static item without treating partial coverage as safe."""
         errors = outcome["analyzer_errors"]
         successful = outcome["analyzers"]
         if errors:
             status = "partial" if successful else "failed"
+        elif incomplete_coverage:
+            status = "partial" if successful else "skipped"
         else:
             status = "completed" if successful else "skipped"
         is_safe = False if findings else True if status == "completed" else None
@@ -761,7 +765,9 @@ class StaticAnalyzer:
         if not findings and not outcome["analyzer_errors"]:
             return result
         result["findings"] = findings
-        result.update(self._scan_outcome(findings, outcome))
+        result.update(
+            self._scan_outcome(findings, outcome, incomplete_coverage=True)
+        )
         return result
 
     async def _scan_resource_data(
@@ -805,10 +811,13 @@ class StaticAnalyzer:
             allowed = {_normalize_mime_type(mime) for mime in allowed_mime_types}
         included_parts = []
         included_mimes: List[str] = []
+        excluded_segments = False
         for segment_mime, segment_text in segments:
             chosen = segment_mime or "text/plain"
             normalized = _normalize_mime_type(chosen) or "text/plain"
             if allowed is not None and normalized not in allowed:
+                if segment_text:
+                    excluded_segments = True
                 continue
             extracted = _extract_html_text_if_needed(segment_text, chosen)
             if extracted:
@@ -918,5 +927,7 @@ class StaticAnalyzer:
             "resource_text": text_content,
             "advertised_text": advertised_text,
             "findings": findings,
-            **self._scan_outcome(findings, outcome),
+            **self._scan_outcome(
+                findings, outcome, incomplete_coverage=excluded_segments
+            ),
         }
