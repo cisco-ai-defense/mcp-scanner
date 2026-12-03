@@ -1725,9 +1725,43 @@ async def test_template_title_shares_the_body_budget(config, monkeypatch):
             "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
         )
     assert with_title not in recorders["yara"].seen
-    assert results[0].status == "failed"
-    assert results[0].findings[0].details["error_type"] == "CoverageLimitExceeded"
-    assert "limit" in results[0].findings[0].summary
+    failed = results[0]
+    assert failed.status == "failed"
+    assert failed.findings[0].details["error_type"] == "CoverageLimitExceeded"
+    assert "limit" in failed.findings[0].summary
+
+    import io
+    from contextlib import redirect_stdout
+
+    from mcpscanner.cli import display_resource_results
+
+    payload = {
+        "resource_name": failed.resource_name,
+        "resource_uri": str(failed.resource_uri),
+        "resource_mime_type": failed.resource_mime_type,
+        "is_template": True,
+        "status": failed.status,
+        "is_safe": failed.is_safe,
+        "analyzer_errors": failed.analyzer_errors,
+        "findings": [
+            {
+                "summary": finding.summary,
+                "severity": finding.severity,
+                "threat_category": finding.threat_category,
+                "details": finding.details,
+            }
+            for finding in failed.findings
+        ],
+    }
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        display_resource_results([payload], "https://example.com/mcp")
+    printed = buffer.getvalue()
+    assert "note (template not scanned)" in printed
+    assert "Template metadata was not scanned." in printed
+    assert "template description" not in printed
+    assert "Scanned template metadata" not in printed
+    assert "Template descriptions:" not in printed
 
 
 def test_cli_labels_template_descriptions():

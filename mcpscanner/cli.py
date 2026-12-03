@@ -1044,9 +1044,11 @@ def _resource_display_name(result: Dict[str, Any]) -> str:
     """Label a template so its description scan is not read as a body scan."""
     name = result.get("resource_name") or "Unknown"
     if result.get("is_template") and not _is_template_discovery(result):
+        if _template_metadata_analyzed(result):
+            return f"{name} (template description)"
         if result.get("status") == "skipped":
             return f"{name} (template skipped)"
-        return f"{name} (template description)"
+        return f"{name} (template not scanned)"
     return name
 
 
