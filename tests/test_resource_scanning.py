@@ -1764,6 +1764,43 @@ async def test_template_title_shares_the_body_budget(config, monkeypatch):
     assert "Template descriptions:" not in printed
 
 
+def test_cli_failed_analyzer_template_is_labeled_as_scanned():
+    import io
+    from contextlib import redirect_stdout
+
+    from mcpscanner.cli import display_resource_results
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        display_resource_results(
+            [
+                {
+                    "resource_name": "note",
+                    "resource_uri": "note://{id}",
+                    "resource_mime_type": "text/plain",
+                    "is_template": True,
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": [],
+                    "analyzer_errors": [
+                        {
+                            "analyzer": "YARA",
+                            "content_type": "resource_content",
+                            "error_type": "RuntimeError",
+                        }
+                    ],
+                }
+            ],
+            "https://example.com/mcp",
+        )
+    printed = buffer.getvalue()
+    assert "note (template description): failed" in printed
+    assert "YARA analyzer failed" in printed
+    assert "template not scanned" not in printed
+    assert "Template metadata was not scanned." not in printed
+    assert "Template descriptions: 1" in printed
+
+
 def test_cli_labels_template_descriptions():
     import io
     from contextlib import redirect_stdout

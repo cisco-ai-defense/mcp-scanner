@@ -1036,8 +1036,15 @@ def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _template_metadata_analyzed(result: Dict[str, Any]) -> bool:
-    """True when analyzers ran on the template's advertised metadata."""
-    return result.get("status") in {"completed", "partial"}
+    """True when analyzers ran on the template's advertised metadata.
+
+    A failed status with analyzer errors means every invocation failed
+    after the metadata was sent. A coverage limit has no analyzer errors
+    because the analyzers were not called.
+    """
+    if result.get("status") in {"completed", "partial"}:
+        return True
+    return bool(result.get("analyzer_errors"))
 
 
 def _resource_display_name(result: Dict[str, Any]) -> str:
