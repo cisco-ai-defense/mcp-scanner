@@ -1211,6 +1211,67 @@ async def test_bulk_api_counts_template_discovery_as_incomplete(config):
 
 
 @pytest.mark.asyncio
+async def test_meta_and_severity_filter_keep_listing_failure_incomplete(config):
+    """A kept infrastructure finding must not turn discovery into unsafe."""
+    import asyncio
+    import json
+
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
+    from mcpscanner.core.models import ResourceScanRequest
+    from mcpscanner.core.report_generator import results_to_json
+    from mcpscanner.core.result import (
+        filter_results_by_severity,
+        format_results_as_json,
+    )
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    failed = scanner._template_discovery_failure_result(
+        McpError(code=-32601, message="Method not found secret-token")
+    )
+    assert failed.is_safe is None
+
+    async def _keep_every_finding(findings, analyzers_used, entity_context):
+        return MetaAnalysisResult()
+
+    scanner._meta_analyzer = SimpleNamespace(analyze_findings=_keep_every_finding)
+    post = await scanner._meta_analyze_one_resource(failed, asyncio.Semaphore(1))
+    assert post.is_listing_failure is True
+    assert post.is_safe is None
+    assert post.findings
+
+    filtered = filter_results_by_severity([post], "HIGH")
+    assert len(filtered) == 1
+    assert filtered[0].is_listing_failure is True
+    assert filtered[0].is_safe is None
+
+    report_row = (await results_to_json([post]))[0]
+    sdk_row = json.loads(format_results_as_json([post]))["scan_results"][0]
+    assert report_row["is_safe"] is None
+    assert report_row["is_listing_failure"] is True
+    assert sdk_row["is_safe"] is None
+    assert sdk_row["is_listing_failure"] is True
+
+    request = ResourceScanRequest(
+        server_url="https://example.com/mcp",
+        analyzers=[AnalyzerEnum.YARA],
+    )
+    scanner.scan_remote_server_resources = AsyncMock(return_value=[post])
+    response = await scan_all_resources_endpoint(
+        request, SimpleNamespace(headers={}), lambda analyzers: scanner
+    )
+    assert response["unsafe_resources"] == 0
+    assert response["incomplete_resources"] == 1
+    row = response["resources"][0]
+    assert row["is_safe"] is None
+    assert row["is_listing_failure"] is True
+    diagnostic = row["analyzer_errors"][0]
+    assert diagnostic["error_type"] == "MCPError"
+    assert "secret-token" not in diagnostic["detail"]
+
+
+@pytest.mark.asyncio
 async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
     from mcpscanner.api.router import scan_all_resources_endpoint
     from mcpscanner.core.analyzers.base import SecurityFinding

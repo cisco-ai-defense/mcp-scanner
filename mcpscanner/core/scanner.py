@@ -961,6 +961,7 @@ class Scanner:
                     resource_description=getattr(result, "resource_description", "") or "",
                     resource_text=getattr(result, "resource_text", "") or "",
                     is_template=getattr(result, "is_template", False),
+                    is_listing_failure=getattr(result, "is_listing_failure", False),
                 )
                 enriched.meta_filtered_findings = dropped
                 return enriched

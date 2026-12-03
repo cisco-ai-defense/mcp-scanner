@@ -213,7 +213,9 @@ class ResourceScanResult(ScanResult):
             template's advertised metadata, not a resource body.
         is_listing_failure (bool): True only for the synthetic
             ``resources/templates/list`` failure. A template that reuses
-            that URI is not a listing failure.
+            that URI is not a listing failure. ``is_safe`` is ``None``
+            for that row: the infrastructure finding is a diagnostic,
+            not a threat verdict.
     """
 
     def __init__(
@@ -262,6 +264,18 @@ class ResourceScanResult(ScanResult):
         super().__init__(
             status, analyzers, findings, server_source, server_name, analyzer_errors
         )
+
+    @property
+    def is_safe(self) -> Optional[bool]:
+        """Incomplete when template discovery itself failed.
+
+        The synthetic listing row keeps an infrastructure finding so the
+        diagnostic can be copied and serialized. That finding does not
+        make the row unsafe.
+        """
+        if self.is_listing_failure:
+            return None
+        return super().is_safe
 
     def __str__(self) -> str:
         """Return a string representation of the resource scan result."""
@@ -502,6 +516,7 @@ def filter_results_by_severity(
                     resource_text=getattr(result, "resource_text", "") or "",
                     analyzer_errors=result.analyzer_errors,
                     is_template=getattr(result, "is_template", False),
+                    is_listing_failure=getattr(result, "is_listing_failure", False),
                 )
             elif isinstance(result, InstructionsScanResult):
                 filtered_result = InstructionsScanResult(
@@ -623,6 +638,9 @@ def format_results_as_json(
                 "resource_name": scan_result.resource_name,
                 "resource_mime_type": scan_result.resource_mime_type,
                 "is_template": getattr(scan_result, "is_template", False),
+                "is_listing_failure": bool(
+                    getattr(scan_result, "is_listing_failure", False)
+                ),
                 "status": scan_result.status,
                 "findings": {},
                 "is_safe": scan_result.is_safe,

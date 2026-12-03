@@ -820,6 +820,9 @@ async def scan_resource_endpoint(
             "resource_name": result.resource_name,
             "resource_mime_type": result.resource_mime_type,
             "status": result.status,
+            "is_listing_failure": bool(
+                getattr(result, "is_listing_failure", False)
+            ),
             "is_safe": _resource_response_safety(result),
             "findings": grouped_findings,
             "analyzer_errors": _resource_response_errors(result),
@@ -992,6 +995,9 @@ async def scan_all_resources_endpoint(
                     "resource_name": result.resource_name,
                     "resource_mime_type": result.resource_mime_type,
                     "is_template": getattr(result, "is_template", False),
+                    "is_listing_failure": bool(
+                        getattr(result, "is_listing_failure", False)
+                    ),
                     "status": result.status,
                     "is_safe": _resource_response_safety(result),
                     "findings": grouped_findings,
@@ -1009,6 +1015,9 @@ async def scan_all_resources_endpoint(
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
                         "is_template": getattr(result, "is_template", False),
+                        "is_listing_failure": bool(
+                            getattr(result, "is_listing_failure", False)
+                        ),
                         "status": result.status,
                         "is_safe": _resource_response_safety(result),
                         "findings": {},

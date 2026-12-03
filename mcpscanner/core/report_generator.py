@@ -198,6 +198,9 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
             result_dict["resource_name"] = result.resource_name
             result_dict["resource_mime_type"] = result.resource_mime_type
             result_dict["is_template"] = getattr(result, "is_template", False)
+            result_dict["is_listing_failure"] = bool(
+                getattr(result, "is_listing_failure", False)
+            )
             result_dict["item_type"] = "resource"
 
         # Include server_source if available
