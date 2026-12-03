@@ -55,7 +55,7 @@ from ..config.constants import MCPScannerConstants
 from ..utils.analyzer_errors import build_infrastructure_error_finding
 from ..utils.logging_config import get_logger
 from ..utils.proxy_relay import is_hybrid_connector_id, prepare_mcp_dial
-from ..utils.schema_text import MAX_NODES, extract_schema_strings
+from ..utils.schema_text import extract_schema_strings
 from ..utils.command_utils import (
     build_env_for_expansion,
     decide_windows_semantics,
@@ -1522,9 +1522,6 @@ class Scanner:
         description = tool.description
         tool_json = tool.model_dump_json(by_alias=True)
         tool_data = json.loads(tool_json)
-        # Titles, parameter descriptions, enum members and defaults reach the model
-        # like the tool description does; keep them as plain text for YARA.
-        schema_text = extract_schema_strings(tool_data)
 
         if AnalyzerEnum.SCHEMA in analyzers:
             try:
@@ -1574,6 +1571,10 @@ class Scanner:
                 if "description" in tool_data:
                     del tool_data["description"]
                 tool_json_str = json.dumps(tool_data)
+                # Names, titles, parameter descriptions, enum members and defaults
+                # reach the model like the tool description does; keep them as
+                # plain text for YARA. Only needed when YARA runs.
+                schema_text = extract_schema_strings(tool_data)
                 yara_params_context = {"tool_name": name, "content_type": "parameters"}
                 yara_params_findings = await self._yara_analyzer.analyze(
                     tool_json_str, yara_params_context
@@ -1607,8 +1608,8 @@ class Scanner:
                         "parameters",
                         CoverageLimitExceeded(
                             "Schema text walk cut off at its node or size limit",
-                            observed=MAX_NODES,
-                            limit=MAX_NODES,
+                            observed=schema_text.observed,
+                            limit=schema_text.limit,
                         ),
                     )
             except Exception as e:

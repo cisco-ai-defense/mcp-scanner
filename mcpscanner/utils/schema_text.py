@@ -62,10 +62,17 @@ class SchemaText(NamedTuple):
         strings: Each string on its own, in document order, characters intact.
         truncated: True when the node or size budget stopped the walk early, so
             ``strings`` does not cover the whole schema.
+        observed: When truncated, how far the budget that stopped the walk had
+            counted (entries for ``MAX_NODES``, characters for
+            ``MAX_TOTAL_CHARS``); 0 otherwise.
+        limit: When truncated, the value of the budget that stopped the walk
+            (``MAX_NODES`` or ``MAX_TOTAL_CHARS``); 0 otherwise.
     """
 
     strings: List[str]
     truncated: bool
+    observed: int = 0
+    limit: int = 0
 
 
 # One walk step: (item, item is a name map, item is a structural JSON Schema type
@@ -107,11 +114,11 @@ def _entries(node: Any, is_name_map: bool) -> Iterator[_Entry]:
 def _roots(tool_data: Dict[str, Any]) -> List[Any]:
     """The parts of a tool definition that reach the model as text.
 
-    ``title`` and ``annotations.title`` are what a client displays for the tool, so
-    they are scanned along with the input and output schemas. ``description`` is
+    ``name``, ``title`` and ``annotations.title`` are what a client displays and
+    lists for the tool, so they are scanned along with the input and output schemas. ``description`` is
     scanned separately by the caller.
     """
-    roots: List[Any] = [tool_data.get("title")]
+    roots: List[Any] = [tool_data.get("name"), tool_data.get("title")]
     annotations = tool_data.get("annotations")
     if isinstance(annotations, dict):
         roots.append(annotations.get("title"))
@@ -120,10 +127,10 @@ def _roots(tool_data: Dict[str, Any]) -> List[Any]:
 
 
 def extract_schema_strings(tool_data: Optional[Dict[str, Any]]) -> SchemaText:
-    """Return the prose strings of a tool's title and input/output schema.
+    """Return the prose strings of a tool's name, title and input/output schema.
 
     Args:
-        tool_data: The tool definition as a dict (``title``, ``annotations``,
+        tool_data: The tool definition as a dict (``name``, ``title``, ``annotations``,
             ``inputSchema`` / ``outputSchema`` keys, as produced by
             ``Tool.model_dump(by_alias=True)``).
 
@@ -150,7 +157,7 @@ def extract_schema_strings(tool_data: Optional[Dict[str, Any]]) -> SchemaText:
             continue
         nodes += 1
         if nodes > MAX_NODES:
-            return SchemaText(strings, True)
+            return SchemaText(strings, True, nodes, MAX_NODES)
         item, is_name_map, skip = entry
         if skip:
             continue
@@ -158,7 +165,7 @@ def extract_schema_strings(tool_data: Optional[Dict[str, Any]]) -> SchemaText:
             if item.strip():
                 chars += len(item)
                 if chars > MAX_TOTAL_CHARS:
-                    return SchemaText(strings, True)
+                    return SchemaText(strings, True, chars, MAX_TOTAL_CHARS)
                 strings.append(item)
         elif isinstance(item, (dict, list, tuple)):
             stack.append(_entries(item, is_name_map))

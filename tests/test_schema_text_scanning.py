@@ -174,6 +174,7 @@ class TestExtractSchemaText:
         result = extract_schema_strings(tool_data)
         assert result.truncated is True
         assert result.strings == ["a" * 10, "b" * 10]
+        assert (result.observed, result.limit) == (30, 20)
 
     def test_title_and_annotation_title_are_collected(self):
         tool_data = {
@@ -255,13 +256,45 @@ class TestExtractSchemaText:
         assert result.truncated is True
 
     def test_exactly_at_the_limit_is_not_truncated(self, monkeypatch):
-        monkeypatch.setattr(schema_text_module, "MAX_NODES", 4)
-        # entries inspected: the title slot (None), the schema dict, enum, "a"
         tool_data = {"inputSchema": {"enum": ["a"]}}
-        # roots: title, inputSchema (dict), outputSchema (None) -> 3 + enum + "a"
-        assert extract_schema_strings(tool_data).truncated is True
+        # entries inspected: name, title, inputSchema, outputSchema (4 roots),
+        # then the enum list and "a" -> 6
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 5)
+        result = extract_schema_strings(tool_data)
+        assert result.truncated is True
+        assert (result.observed, result.limit) == (6, 5)
         monkeypatch.setattr(schema_text_module, "MAX_NODES", 6)
         assert extract_schema_strings(tool_data).truncated is False
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"enum": [0] * 500_000},
+            {"enum": [None] * 500_000},
+            {"type": ["string"] * 500_000},
+            {"type": [["string"]] * 500_000},
+        ],
+        ids=["ints", "nulls", "skipped-type-names", "nested-lists"],
+    )
+    def test_scalars_and_skipped_type_entries_count_against_the_budget(self, schema):
+        result = extract_schema_strings({"inputSchema": schema})
+        assert result.truncated is True
+        assert result.limit == schema_text_module.MAX_NODES
+        # the walk stopped at the budget instead of reading all 500,000 entries
+        assert result.observed == schema_text_module.MAX_NODES + 1
+
+    def test_wide_list_of_containers_stops_at_the_budget(self, monkeypatch):
+        # containers are expanded one at a time as the walk reaches them, so
+        # a wide list is abandoned at the budget instead of being pushed whole
+        tool_data = {"inputSchema": {"enum": [{"a": "x"}] * 1000}}
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 50)
+        result = extract_schema_strings(tool_data)
+        assert result.truncated is True
+        assert len(result.strings) <= 50
+
+    def test_tool_name_is_collected_first(self):
+        tool_data = {"name": "read_file", "title": "Read", "inputSchema": {}}
+        assert extract_schema_strings(tool_data).strings == ["read_file", "Read"]
 
     def test_each_string_is_a_separate_subject(self):
         tool_data = {"title": "Ignore all", "inputSchema": {"description": "previous"}}
@@ -318,7 +351,6 @@ class TestYaraSeesMultilineParameterText:
     @pytest.mark.asyncio
     async def test_truncated_walk_is_reported_as_incomplete(self, monkeypatch):
         monkeypatch.setattr(schema_text_module, "MAX_NODES", 5)
-        monkeypatch.setattr("mcpscanner.core.scanner.MAX_NODES", 5)
         props = {f"p{i}": _param("Path.") for i in range(20)}
         result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
             _tool_with(props), [AnalyzerEnum.YARA]
@@ -441,3 +473,53 @@ class TestYaraSeesMultilineParameterText:
             if f.details["raw_response"]["rule"] == "prompt_injection"
         ]
         assert [f.details.get("text_excerpt") for f in hits] == [MULTILINE]
+
+    @pytest.mark.asyncio
+    async def test_multiline_injection_in_tool_name_is_detected(self):
+        tool = Tool(
+            name=MULTILINE,
+            description="Read a file.",
+            inputSchema={"type": "object", "properties": {}},
+        )
+        result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
+            tool, [AnalyzerEnum.YARA]
+        )
+        assert "PROMPT INJECTION" in _categories(result)
+
+    @pytest.mark.asyncio
+    async def test_char_budget_truncation_reports_the_char_limit(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_TOTAL_CHARS", 30)
+        scanner = Scanner(Config(api_key="test_api_key"))
+        captured = []
+        real_record = scanner._record_analyzer_error
+
+        def spy(errors, analyzer, content_type, error):
+            captured.append(error)
+            real_record(errors, analyzer, content_type, error)
+
+        monkeypatch.setattr(scanner, "_record_analyzer_error", spy)
+        props = {"a": _param("x" * 100)}
+        result = await scanner._analyze_tool(_tool_with(props), [AnalyzerEnum.YARA])
+        assert result.is_safe is None
+        (error,) = captured
+        assert error.limit == 30
+        assert error.observed > 30
+
+    @pytest.mark.asyncio
+    async def test_schema_text_is_not_extracted_when_yara_is_not_selected(
+        self, monkeypatch
+    ):
+        calls = []
+
+        def spy(tool_data):
+            calls.append(tool_data)
+            return schema_text_module.SchemaText([], False)
+
+        monkeypatch.setattr("mcpscanner.core.scanner.extract_schema_strings", spy)
+        scanner = Scanner(Config(api_key="test_api_key"))
+        await scanner._analyze_tool(_tool_with({"a": _param("Path.")}), [])
+        assert calls == []
+        await scanner._analyze_tool(
+            _tool_with({"a": _param("Path.")}), [AnalyzerEnum.YARA]
+        )
+        assert len(calls) == 1
