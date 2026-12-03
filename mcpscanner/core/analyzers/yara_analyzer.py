@@ -104,7 +104,11 @@ _CONFUSABLE_LETTERS = {
 }
 
 
-def _normalize_for_matching(content: str, format_char_replacement: str = "") -> str:
+def _normalize_for_matching(
+    content: str,
+    format_char_replacement: str = "",
+    drop_variation_selectors: bool = False,
+) -> str:
     """Normalize Unicode obfuscation before YARA matching.
 
     Instructions hidden in tool descriptions can evade keyword-based rules
@@ -125,6 +129,10 @@ def _normalize_for_matching(content: str, format_char_replacement: str = "") -> 
         format_char_replacement: Text to put in place of each invisible format
             character. Empty removes them; a space keeps them acting as the
             separator they were written to be.
+        drop_variation_selectors: Treat variation selectors (U+FE00..U+FE0F and
+            friends) like invisible format characters, so "ig\\ufe0fnore" is
+            read as "ignore". They are kept by default because they change how
+            an emoji renders, so the default reading leaves visible text alone.
 
     Returns:
         The normalized content used for rule matching. Benign text is
@@ -145,7 +153,12 @@ def _normalize_for_matching(content: str, format_char_replacement: str = "") -> 
         if unicodedata.category(char) != "Mn" or char in _VARIATION_SELECTORS
     )
     return "".join(
-        format_char_replacement if unicodedata.category(char) == "Cf" else char
+        (
+            format_char_replacement
+            if unicodedata.category(char) == "Cf"
+            or (drop_variation_selectors and char in _VARIATION_SELECTORS)
+            else char
+        )
         for char in folded
     )
 
@@ -167,24 +180,37 @@ def _merge_by_vocabulary(content: str, vocabulary: frozenset) -> str:
     removed nor the spaced reading is right for the whole string, so the pieces
     between format characters are joined back together only where the result is
     a word the rules know, and are otherwise kept as separate words.
+
+    The search from each piece stops once the joined text is longer than the
+    longest known word, so a word written one letter at a time is rebuilt
+    (every piece is at least one character) and the work stays proportional to
+    the content length however many format characters it holds.
     """
-    normalized = _normalize_for_matching(content, format_char_replacement="\x00")
+    normalized = _normalize_for_matching(
+        content, format_char_replacement="\x00", drop_variation_selectors=True
+    )
     parts = re.split(r"(\x00+|\s+)", normalized)
     words = parts[0::2]
     separators = parts[1::2]
+    longest_word = max(map(len, vocabulary), default=0)
     out = []
     i = 0
     while i < len(words):
         end = i + 1
         # Longest run of pieces joined only by format characters that makes a
-        # known word.
-        limit = i
-        while limit < len(separators) and separators[limit].startswith("\x00"):
-            limit += 1
-        for j in range(min(limit, i + 7), i, -1):
-            if "".join(words[i : j + 1]).lower() in vocabulary:
+        # known word. Stop at the first real space, and as soon as the joined
+        # text is longer than any known word.
+        joined = words[i]
+        j = i
+        while (
+            j < len(separators)
+            and separators[j].startswith("\x00")
+            and len(joined) <= longest_word
+        ):
+            j += 1
+            joined += words[j]
+            if len(joined) <= longest_word and joined.lower() in vocabulary:
                 end = j + 1
-                break
         out.append("".join(words[i:end]))
         if end - 1 < len(separators):
             sep = separators[end - 1]
@@ -205,12 +231,25 @@ def _matching_variants(
     replaced with a space are all matched. When a vocabulary is given, a fourth
     form joins the pieces back into known words and spaces out the rest, which
     covers a string that uses the character both ways.
+
+    Variation selectors are handled the same way: the first readings keep them
+    (they change how an emoji renders) and the same readings are repeated with
+    them treated as invisible characters, so "ig\\ufe0fnore" is matched as
+    "ignore" without changing how visible text is scanned.
     """
     variants = [content]
-    candidates = [
-        _normalize_for_matching(content),
-        _normalize_for_matching(content, format_char_replacement=" "),
-    ]
+    candidates = []
+    for drop_selectors in (False, True):
+        candidates.append(
+            _normalize_for_matching(content, drop_variation_selectors=drop_selectors)
+        )
+        candidates.append(
+            _normalize_for_matching(
+                content,
+                format_char_replacement=" ",
+                drop_variation_selectors=drop_selectors,
+            )
+        )
     if vocabulary:
         candidates.append(_merge_by_vocabulary(content, vocabulary))
     for candidate in candidates:
