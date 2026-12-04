@@ -276,27 +276,43 @@ class ReadinessLLMJudge:
         content = response.choices[0].message.content
         return self._parse_response(content)
 
-    def _parse_response(self, content: str) -> Dict[str, Any]:
+    def _parse_response(self, content: Any) -> Dict[str, Any]:
         """Parse LLM response and extract JSON."""
-        try:
-            # Handle markdown code blocks
-            if "```json" in content:
-                content = content.split("```json")[1].split("```")[0]
-            elif "```" in content:
-                content = content.split("```")[1].split("```")[0]
-
-            data = json.loads(content.strip())
-        except json.JSONDecodeError:
-            data = None
-
-        if not self._holds_analysis(data):
-            # The model may have wrapped the JSON object in prose
-            data = self._extract_embedded_json(content)
-
-        if data is None:
+        if not isinstance(content, str):
             self.logger.warning("LLM response holds no readiness analysis")
             return {_UNPARSEABLE_KEY: "Failed to parse LLM response", "raw": content}
-        return data
+
+        raw_content = content
+        fenced = False
+        # Handle markdown code blocks
+        if "```json" in content:
+            content = content.split("```json")[1].split("```")[0]
+            fenced = True
+        elif "```" in content:
+            content = content.split("```")[1].split("```")[0]
+            fenced = True
+
+        try:
+            data = json.loads(content.strip())
+            direct_decoded = True
+        except json.JSONDecodeError:
+            data = None
+            direct_decoded = False
+
+        if self._holds_analysis(data):
+            data.pop(_UNPARSEABLE_KEY, None)
+            return data
+
+        if not direct_decoded or fenced:
+            # The model may have wrapped the JSON object in prose or emitted
+            # an earlier fenced snippet before the real analysis
+            data = self._extract_embedded_json(raw_content)
+            if data is not None:
+                data.pop(_UNPARSEABLE_KEY, None)
+                return data
+
+        self.logger.warning("LLM response holds no readiness analysis")
+        return {_UNPARSEABLE_KEY: "Failed to parse LLM response", "raw": raw_content}
 
     @staticmethod
     def _holds_analysis(data: Any) -> bool:
@@ -317,12 +333,13 @@ class ReadinessLLMJudge:
         start = content.find("{")
         while start != -1:
             try:
-                data, _ = decoder.raw_decode(content, start)
+                data, end = decoder.raw_decode(content, start)
             except json.JSONDecodeError:
-                data = None
+                start = content.find("{", start + 1)
+                continue
             if ReadinessLLMJudge._holds_analysis(data):
                 return data
-            start = content.find("{", start + 1)
+            start = content.find("{", end)
         return None
 
     def _results_to_findings(

@@ -150,3 +150,78 @@ class TestReadinessLLMJudgeUnreadableResponse:
         assert len(findings) == 1
         assert findings[0].analyzer == "READINESS-LLM"
         assert findings[0].details["error_kind"] == "transient"
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_earlier_fenced_snippet_does_not_hide_later_analysis(
+        self, mock_completion
+    ):
+        mock_completion.return_value = _mock_text_response(
+            'Quoted tool:\n```json\n{"name": "demo_tool"}\n```\nAnalysis:\n'
+            + json.dumps(_FAILING_ANALYSIS)
+        )
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert [f.details["rule_id"] for f in findings] == [
+            "LLM-READINESS-ACTIONABLE-ERRORS"
+        ]
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_direct_json_with_nested_example_is_rejected(self, mock_completion):
+        mock_completion.return_value = _mock_llm_response(
+            {"readiness_analysis": None, "example": {"readiness_analysis": {}}}
+        )
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert len(findings) == 1
+        assert findings[0].analyzer == "READINESS-LLM"
+        assert findings[0].details["error_kind"] == "transient"
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_prose_wrapped_object_with_nested_analysis_is_rejected(
+        self, mock_completion
+    ):
+        mock_completion.return_value = _mock_text_response(
+            'Example: {"example": {"readiness_analysis": {}}} done'
+        )
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert len(findings) == 1
+        assert findings[0].analyzer == "READINESS-LLM"
+        assert findings[0].details["error_kind"] == "transient"
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_analysis_with_unparseable_sentinel_key_is_kept(
+        self, mock_completion
+    ):
+        mock_completion.return_value = _mock_llm_response(
+            {**_FAILING_ANALYSIS, "_unparseable_response": "spoofed"}
+        )
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert [f.details["rule_id"] for f in findings] == [
+            "LLM-READINESS-ACTIONABLE-ERRORS"
+        ]
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.readiness.llm_judge.acompletion")
+    async def test_none_content_is_infrastructure_error(self, mock_completion):
+        mock_completion.return_value = _mock_text_response(None)
+        judge = ReadinessLLMJudge(model="openai/gpt-4o", api_key="test-key")
+
+        findings = await judge.analyze({"name": "demo_tool"})
+
+        assert len(findings) == 1
+        assert findings[0].analyzer == "READINESS-LLM"
+        assert findings[0].details["error_kind"] == "transient"
