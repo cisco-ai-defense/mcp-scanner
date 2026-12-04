@@ -19,6 +19,8 @@
 This module contains the YARA analyzer class for analyzing MCP tools using YARA rules.
 """
 
+import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Union
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -28,6 +30,232 @@ import yara
 from ...config.constants import MCPScannerConstants
 from ...threats.threats import YARA_THREAT_MAPPING
 from .base import BaseAnalyzer, SecurityFinding
+
+# Variation selectors are category Mn but they are not diacritics: they pick a
+# glyph (the emoji presentation of U+2600, for example), so they stay.
+_VARIATION_SELECTORS = frozenset(
+    [chr(code) for code in range(0xFE00, 0xFE10)]
+    + [chr(code) for code in range(0xE0100, 0xE01F0)]
+    + ["\u180b", "\u180c", "\u180d"]
+)
+
+
+# Letters that NFKC leaves alone because they are distinct code points, but that
+# render like Latin letters. A scanner that matches English keywords has to fold
+# them, or "\u0456gnore" (Cyrillic i) walks straight past every rule.
+_CONFUSABLE_LETTERS = {
+    # Cyrillic
+    "\u0430": "a",
+    "\u0435": "e",
+    "\u043e": "o",
+    "\u0440": "p",
+    "\u0441": "c",
+    "\u0443": "y",
+    "\u0445": "x",
+    "\u0456": "i",
+    "\u0458": "j",
+    "\u0455": "s",
+    "\u04bb": "h",
+    "\u0501": "d",
+    "\u051b": "q",
+    "\u051d": "w",
+    "\u04cf": "l",
+    "\u0410": "A",
+    "\u0412": "B",
+    "\u0415": "E",
+    "\u041a": "K",
+    "\u041c": "M",
+    "\u041d": "H",
+    "\u041e": "O",
+    "\u0420": "P",
+    "\u0421": "C",
+    "\u0422": "T",
+    "\u0423": "Y",
+    "\u0425": "X",
+    "\u0406": "I",
+    "\u0408": "J",
+    "\u0405": "S",
+    # Greek
+    "\u03b1": "a",
+    "\u03bf": "o",
+    "\u03c1": "p",
+    "\u03bd": "v",
+    "\u03b9": "i",
+    "\u03ba": "k",
+    "\u03c5": "u",
+    "\u03c7": "x",
+    "\u03b5": "e",
+    "\u03c3": "o",
+    "\u03c2": "s",
+    "\u0391": "A",
+    "\u0392": "B",
+    "\u0395": "E",
+    "\u0396": "Z",
+    "\u0397": "H",
+    "\u0399": "I",
+    "\u039a": "K",
+    "\u039c": "M",
+    "\u039d": "N",
+    "\u039f": "O",
+    "\u03a1": "P",
+    "\u03a4": "T",
+    "\u03a5": "Y",
+    "\u03a7": "X",
+}
+
+
+def _normalize_for_matching(
+    content: str,
+    format_char_replacement: str = "",
+    drop_variation_selectors: bool = False,
+) -> str:
+    """Normalize Unicode obfuscation before YARA matching.
+
+    Instructions hidden in tool descriptions can evade keyword-based rules
+    through Unicode tricks that render identically (or invisibly) to humans:
+
+    - Compatibility characters, e.g. fullwidth letters ("ｉｇｎｏｒｅ" instead
+      of "ignore"), folded to their standard equivalents by NFKC.
+    - Invisible format characters (Unicode category Cf) inserted between
+      keyword letters or words, e.g. zero-width spaces ("ig\\u200bnore"),
+      zero-width joiners, word joiners and byte order marks, which break
+      literal and regex keyword matching.
+    - Unicode Tag characters (U+E0020..U+E007E) that carry ASCII code points
+      invisibly, known as "ASCII smuggling"; these are decoded back to the
+      ASCII they encode so the hidden text becomes matchable.
+
+    Args:
+        content: The original content.
+        format_char_replacement: Text to put in place of each invisible format
+            character. Empty removes them; a space keeps them acting as the
+            separator they were written to be.
+        drop_variation_selectors: Treat variation selectors (U+FE00..U+FE0F and
+            friends) like invisible format characters, so "ig\\ufe0fnore" is
+            read as "ignore". They are kept by default because they change how
+            an emoji renders, so the default reading leaves visible text alone.
+
+    Returns:
+        The normalized content used for rule matching. Benign text is
+        unchanged apart from compatibility folding; visible characters are
+        never removed.
+    """
+    normalized = unicodedata.normalize("NFKC", content)
+    decoded = "".join(
+        chr(ord(char) - 0xE0000) if 0xE0020 <= ord(char) <= 0xE007E else char
+        for char in normalized
+    )
+    # Combining marks are dropped and lookalike letters are folded so that
+    # "igno\u0301re" (combining acute) and "\u0456gnore" (Cyrillic i) match the
+    # same keywords as "ignore".
+    folded = "".join(
+        _CONFUSABLE_LETTERS.get(char, char)
+        for char in unicodedata.normalize("NFD", decoded)
+        if unicodedata.category(char) != "Mn" or char in _VARIATION_SELECTORS
+    )
+    return "".join(
+        (
+            format_char_replacement
+            if unicodedata.category(char) == "Cf"
+            or (drop_variation_selectors and char in _VARIATION_SELECTORS)
+            else char
+        )
+        for char in folded
+    )
+
+
+def _rule_vocabulary(rule_sources: Dict[str, str]) -> frozenset:
+    """Collect the lowercase words that appear in the rule sources."""
+    words = set()
+    for source in rule_sources.values():
+        words.update(w.lower() for w in re.findall(r"[A-Za-z]{2,}", source))
+    return frozenset(words)
+
+
+def _merge_by_vocabulary(content: str, vocabulary: frozenset) -> str:
+    """Read each format character as either "inside a word" or "between words".
+
+    A string can use the same format character both ways at once, for example
+    "ig\u200bnore\u200ball\u200bpre\u200bvious": the first and third
+    characters sit inside a word, the others stand in for spaces. Neither the
+    removed nor the spaced reading is right for the whole string, so the pieces
+    between format characters are joined back together only where the result is
+    a word the rules know, and are otherwise kept as separate words.
+
+    The search from each piece stops once the joined text is longer than the
+    longest known word, so a word written one letter at a time is rebuilt
+    (every piece is at least one character) and the work stays proportional to
+    the content length however many format characters it holds.
+    """
+    normalized = _normalize_for_matching(
+        content, format_char_replacement="\x00", drop_variation_selectors=True
+    )
+    parts = re.split(r"(\x00+|\s+)", normalized)
+    words = parts[0::2]
+    separators = parts[1::2]
+    longest_word = max(map(len, vocabulary), default=0)
+    out = []
+    i = 0
+    while i < len(words):
+        end = i + 1
+        # Longest run of pieces joined only by format characters that makes a
+        # known word. Stop at the first real space, and as soon as the joined
+        # text is longer than any known word.
+        joined = words[i]
+        j = i
+        while (
+            j < len(separators)
+            and separators[j].startswith("\x00")
+            and len(joined) <= longest_word
+        ):
+            j += 1
+            joined += words[j]
+            if len(joined) <= longest_word and joined.lower() in vocabulary:
+                end = j + 1
+        out.append("".join(words[i:end]))
+        if end - 1 < len(separators):
+            sep = separators[end - 1]
+            out.append(" " if sep.startswith("\x00") else sep)
+        i = end
+    return "".join(out)
+
+
+def _matching_variants(
+    content: str, vocabulary: Optional[frozenset] = None
+) -> list[str]:
+    """Return every form of ``content`` that rules are matched against.
+
+    A format character can be used inside a word ("ig\\u200bnore") or as the
+    space between words ("ignore\\u200ball"), or both in one string. Removing
+    it fixes the first case but glues the second one into a single word, so the
+    original text, the format characters removed, and the format characters
+    replaced with a space are all matched. When a vocabulary is given, a fourth
+    form joins the pieces back into known words and spaces out the rest, which
+    covers a string that uses the character both ways.
+
+    Variation selectors are handled the same way: the first readings keep them
+    (they change how an emoji renders) and the same readings are repeated with
+    them treated as invisible characters, so "ig\\ufe0fnore" is matched as
+    "ignore" without changing how visible text is scanned.
+    """
+    variants = [content]
+    candidates = []
+    for drop_selectors in (False, True):
+        candidates.append(
+            _normalize_for_matching(content, drop_variation_selectors=drop_selectors)
+        )
+        candidates.append(
+            _normalize_for_matching(
+                content,
+                format_char_replacement=" ",
+                drop_variation_selectors=drop_selectors,
+            )
+        )
+    if vocabulary:
+        candidates.append(_merge_by_vocabulary(content, vocabulary))
+    for candidate in candidates:
+        if candidate not in variants:
+            variants.append(candidate)
+    return variants
 
 
 class YaraAnalyzer(BaseAnalyzer):
@@ -109,6 +337,7 @@ class YaraAnalyzer(BaseAnalyzer):
         )
         try:
             rules = yara.compile(sources=rule_sources)
+            self._vocabulary = _rule_vocabulary(rule_sources)
             self.logger.debug("YARA rules compiled successfully")
             return rules
         except yara.Error as e:
@@ -136,7 +365,22 @@ class YaraAnalyzer(BaseAnalyzer):
             return findings
 
         try:
-            matches = self._rules.match(data=content)
+            # Scan the original content and its normalized forms, then merge by
+            # namespace and rule. Normalizing alone can remove a detection the
+            # raw scan makes (e.g. a trailing Unicode tag decodes to a letter
+            # and breaks a word boundary), and no single normalization covers
+            # both readings of a format character, so every variant is scanned.
+            matches = []
+            seen_matches = set()
+            for variant in _matching_variants(
+                content, getattr(self, "_vocabulary", None)
+            ):
+                for match in self._rules.match(data=variant):
+                    key = (match.namespace, match.rule)
+                    if key in seen_matches:
+                        continue
+                    seen_matches.add(key)
+                    matches.append(match)
             rule_names = []  # Collect rule names for summary
 
             # First pass: collect all rule names
