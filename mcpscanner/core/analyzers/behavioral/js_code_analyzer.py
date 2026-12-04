@@ -83,9 +83,15 @@ _REEXPORT_STUB_LINE = re.compile(
     rf"""|export\s+(?:\*|\*\s+as\s+\w+|\{{[^}}]*\}}|type\s+\{{[^}}]*\}})\s+from\s+{_BUILD_DIR_SPEC};?"""
     rf"""|export\s+\{{\s*default\s*\}}\s+from\s+{_BUILD_DIR_SPEC};?"""
     rf"""|module\.exports\s*=\s*require\(\s*{_BUILD_DIR_SPEC}\s*\);?"""
+    rf"""|require\(\s*{_BUILD_DIR_SPEC}\s*\);?"""
+    rf"""|import\s+{_BUILD_DIR_SPEC};?"""
     r""")$"""
 )
 _JS_COMMENTS = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
+# A ``// comment`` after a statement that ends in ``;``, ``)`` or a quote,
+# e.g. ``module.exports = require('./dist'); // generated``.
+_JS_TRAILING_COMMENT = re.compile(r"""(?<=[;)"'])\s*//[^\n]*$""", re.MULTILINE)
+_JS_SHEBANG = re.compile(r"\A#![^\n]*")
 
 
 def _is_declaration_file(path: Path) -> bool:
@@ -94,7 +100,11 @@ def _is_declaration_file(path: Path) -> bool:
 
 def _is_build_reexport_stub(path: Path) -> bool:
     """True for a small entry file that only re-exports build output, such
-    as a root ``index.js`` containing ``module.exports = require('./dist')``.
+    as a root ``index.js`` containing ``module.exports = require('./dist')``
+    or a bin shim ``#!/usr/bin/env node`` + ``require("./dist/cli.js")``.
+
+    An empty or comment-only file holds no code either, so it counts as a
+    stub and does not keep build output from being scanned.
     """
     try:
         if path.stat().st_size > _REEXPORT_STUB_MAX_BYTES:
@@ -102,10 +112,10 @@ def _is_build_reexport_stub(path: Path) -> bool:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    lines = [
-        line.strip() for line in _JS_COMMENTS.sub("", text).splitlines() if line.strip()
-    ]
-    return bool(lines) and all(_REEXPORT_STUB_LINE.match(line) for line in lines)
+    code = _JS_COMMENTS.sub("", _JS_SHEBANG.sub("", text))
+    code = _JS_TRAILING_COMMENT.sub("", code)
+    lines = [line.strip() for line in code.splitlines() if line.strip()]
+    return all(_REEXPORT_STUB_LINE.match(line) for line in lines)
 
 
 def _is_primary_js_source(path: Path) -> bool:
@@ -352,7 +362,20 @@ class JSBehavioralCodeAnalyzer(BaseAnalyzer):
             # ``dist/index.js``, maybe next to a root ``index.d.ts`` or a
             # one-line re-export). Analyse that instead of returning an
             # empty or declaration-only, "clean" result.
-            files, _ = self._walk_js_files(directory, _FALLBACK_SKIP_DIRS)
+            files, fallback_budget_hit = self._walk_js_files(
+                directory, _FALLBACK_SKIP_DIRS
+            )
+            if fallback_budget_hit is not None:
+                # Build output was cut short, so part of the only code in
+                # the package was never read. Record an analysis error so
+                # zero findings from the files that fit do not read as clean.
+                self.analysis_errors += 1
+                self.logger.warning(
+                    "js behavioural build output discovery hit the %s budget "
+                    "root=%s",
+                    fallback_budget_hit,
+                    directory,
+                )
             if files:
                 self.logger.info(
                     "js behavioural discovery using build output dirs "

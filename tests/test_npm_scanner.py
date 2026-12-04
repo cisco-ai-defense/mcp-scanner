@@ -991,10 +991,12 @@ def test_count_source_files_parity_docker_vs_sdk(tmp_path: Path):
     from mcpscanner.core.package_sandbox import count_source_files
 
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.ts").write_text("")
-    (tmp_path / "src" / "b.tsx").write_text("")
+    # Real source holds code: an empty file counts as a stub and would let
+    # discovery fall back to dist/.
+    (tmp_path / "src" / "a.ts").write_text("export const a = 1;\n")
+    (tmp_path / "src" / "b.tsx").write_text("export const b = 2;\n")
     (tmp_path / "dist").mkdir()
-    (tmp_path / "dist" / "c.js").write_text("")
+    (tmp_path / "dist" / "c.js").write_text("exports.a = 1;\n")
 
     sdk_count = NPMPackageScanner._count_js_files(tmp_path)
     docker_count = count_source_files(

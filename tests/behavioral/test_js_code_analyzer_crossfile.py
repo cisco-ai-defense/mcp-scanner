@@ -248,6 +248,15 @@ def test_find_js_files_falls_back_to_build_output_only_package(
         # A root entry that only re-exports the compiled server.
         ("index.js", "'use strict';\n// entry\nmodule.exports = require('./dist');\n"),
         ("index.mjs", 'export * from "./dist/index.mjs";\n'),
+        # Empty or comment-only root files hold no code.
+        ("index.js", ""),
+        ("index.js", "// placeholder\n"),
+        ("index.js", "/* generated */\n"),
+        # Trailing comment after the re-export.
+        ("index.js", "module.exports = require('./dist'); // generated\n"),
+        # The usual bin shim: shebang plus a bare require.
+        ("cli.js", '#!/usr/bin/env node\nrequire("./dist/cli.js")\n'),
+        ("cli.mjs", '#!/usr/bin/env node\nimport "./dist/cli.mjs";\n'),
     ],
 )
 def test_find_js_files_falls_back_past_root_declaration_or_reexport(
@@ -286,6 +295,39 @@ def test_find_js_files_root_entry_with_code_keeps_skipping_build_output(
 
     assert [Path(f).relative_to(tmp_path).as_posix() for f in files] == ["index.js"]
     assert jmod.effective_js_skip_dirs(tmp_path) == jmod._SKIP_DIRS
+
+
+def test_fallback_walk_budget_is_an_analysis_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the build-output walk hits a budget, part of the only code was
+    never read, so the scan records an analysis error instead of letting
+    zero findings from the files that fit read as clean."""
+    monkeypatch.setattr(jmod, "_JS_MAX_FILES", 3)
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "dist").mkdir()
+    for idx in range(10):
+        (tmp_path / "dist" / f"m{idx}.js").write_text("exports.x = 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    files = analyzer._find_js_files(str(tmp_path))
+
+    assert 0 < len(files) <= 3
+    assert analyzer._call_graph_partial is True
+    assert analyzer.analysis_errors == 1
+
+
+def test_fallback_walk_within_budget_has_no_analysis_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("exports.x = 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    analyzer._find_js_files(str(tmp_path))
+
+    assert analyzer.analysis_errors == 0
 
 
 def test_entry_budget_keeps_counters_and_analyzer_in_step(
