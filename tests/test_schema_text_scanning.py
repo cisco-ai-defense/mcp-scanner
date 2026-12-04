@@ -300,6 +300,86 @@ class TestExtractSchemaText:
         tool_data = {"title": "Ignore all", "inputSchema": {"description": "previous"}}
         assert extract_schema_strings(tool_data).strings == ["Ignore all", "previous"]
 
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"type": "object", "default": {MULTILINE: "value"}},
+            {"type": "object", "const": {MULTILINE: "value"}},
+            {"type": "object", "examples": [{MULTILINE: "value"}]},
+            {"enum": [{"outer": {MULTILINE: "value"}}]},
+        ],
+        ids=["default", "const", "examples", "enum-nested"],
+    )
+    def test_keys_inside_literal_data_are_collected(self, schema):
+        strings = extract_schema_strings({"inputSchema": schema}).strings
+        assert MULTILINE in strings
+        assert "value" in strings
+
+    def test_keyword_names_inside_literal_data_are_data(self):
+        # below a literal keyword nothing is schema structure, so "type" and
+        # "properties" are keys of the data, not keywords to skip
+        tool_data = {
+            "inputSchema": {
+                "default": {"type": "object", "properties": {"a": "b"}},
+            }
+        }
+        assert extract_schema_strings(tool_data).strings == [
+            "type",
+            "object",
+            "properties",
+            "a",
+            "b",
+        ]
+
+    def test_schema_keyword_keys_are_still_not_collected(self):
+        tool_data = {
+            "inputSchema": {
+                "type": "object",
+                "required": ["a"],
+                "additionalProperties": False,
+                "default": {"a": "x"},
+                "properties": {
+                    "a": {"type": "string", "default": "x", "enum": ["x", "y"]},
+                },
+            }
+        }
+        strings = extract_schema_strings(tool_data).strings
+        for keyword in (
+            "type",
+            "required",
+            "additionalProperties",
+            "default",
+            "properties",
+            "enum",
+        ):
+            assert keyword not in strings
+        assert strings == ["a", "a", "x", "a", "x", "x", "y"]
+
+    def test_literal_property_named_default_is_a_name(self):
+        # a property called "default" is a name whose value is a schema
+        tool_data = {
+            "inputSchema": {
+                "properties": {"default": {"type": "string", "description": "D."}}
+            }
+        }
+        assert extract_schema_strings(tool_data).strings == ["default", "D."]
+
+    def test_wide_literal_object_stops_at_the_node_budget(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 50)
+        wide = {f"k{i}": i for i in range(1000)}
+        result = extract_schema_strings({"inputSchema": {"default": wide}})
+        assert result.truncated is True
+        assert (result.observed, result.limit) == (51, 50)
+        assert 0 < len(result.strings) < 50
+
+    def test_literal_keys_count_against_the_char_budget(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_TOTAL_CHARS", 25)
+        wide = {"k" * 10 + str(i): None for i in range(10)}
+        result = extract_schema_strings({"inputSchema": {"const": wide}})
+        assert result.truncated is True
+        assert result.limit == 25
+        assert result.strings == ["k" * 10 + "0", "k" * 10 + "1"]
+
 
 class TestYaraSeesMultilineParameterText:
     @pytest.mark.asyncio
@@ -523,3 +603,36 @@ class TestYaraSeesMultilineParameterText:
             _tool_with({"a": _param("Path.")}), [AnalyzerEnum.YARA]
         )
         assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"type": "object", "default": {MULTILINE: "value"}},
+            {"type": "object", "const": {MULTILINE: "value"}},
+            {"type": "object", "examples": [{MULTILINE: "value"}]},
+        ],
+        ids=["default", "const", "examples"],
+    )
+    async def test_multiline_injection_key_in_literal_data_is_detected(self, schema):
+        tool = Tool(name="t", description="Read a file.", inputSchema=schema)
+        result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
+            tool, [AnalyzerEnum.YARA]
+        )
+        assert "prompt_injection" in _rules(result)
+        assert "PROMPT INJECTION" in _categories(result)
+
+    @pytest.mark.asyncio
+    async def test_wide_literal_object_is_reported_as_incomplete(self, monkeypatch):
+        monkeypatch.setattr(schema_text_module, "MAX_NODES", 20)
+        wide = {f"k{i}": "v" for i in range(500)}
+        tool = Tool(
+            name="t",
+            description="Read a file.",
+            inputSchema={"type": "object", "default": wide},
+        )
+        result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
+            tool, [AnalyzerEnum.YARA]
+        )
+        assert result.findings == []
+        assert result.is_safe is None
