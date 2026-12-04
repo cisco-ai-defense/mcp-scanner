@@ -207,6 +207,15 @@ class ResourceScanResult(ScanResult):
             analyzers saw. The artifact serializers do not include this
             field, so retention does not bloat JSON / Markdown reports
             or API responses.
+        is_template (bool): True when this entry is a resource template.
+            ``resource_uri`` is then the URI template, such as
+            ``ticket://{ticket_id}``, and the analyzed text is the
+            template's advertised metadata, not a resource body.
+        is_listing_failure (bool): True only for the synthetic
+            ``resources/templates/list`` failure. A template that reuses
+            that URI is not a listing failure. ``is_safe`` is ``None``
+            for that row: the infrastructure finding is a diagnostic,
+            not a threat verdict.
     """
 
     def __init__(
@@ -222,6 +231,8 @@ class ResourceScanResult(ScanResult):
         resource_description: Optional[str] = None,
         resource_text: Optional[str] = None,
         analyzer_errors: Optional[List[Dict[str, str]]] = None,
+        is_template: bool = False,
+        is_listing_failure: bool = False,
     ):
         """Initialize a new ResourceScanResult instance.
 
@@ -248,9 +259,23 @@ class ResourceScanResult(ScanResult):
         # truthiness / ``str`` operations without ``getattr(..., "") or ""``.
         self.resource_description = resource_description or ""
         self.resource_text = resource_text or ""
+        self.is_template = bool(is_template)
+        self.is_listing_failure = bool(is_listing_failure)
         super().__init__(
             status, analyzers, findings, server_source, server_name, analyzer_errors
         )
+
+    @property
+    def is_safe(self) -> Optional[bool]:
+        """Incomplete when template discovery itself failed.
+
+        The synthetic listing row keeps an infrastructure finding so the
+        diagnostic can be copied and serialized. That finding does not
+        make the row unsafe.
+        """
+        if self.is_listing_failure:
+            return None
+        return super().is_safe
 
     def __str__(self) -> str:
         """Return a string representation of the resource scan result."""
@@ -490,6 +515,8 @@ def filter_results_by_severity(
                     or "",
                     resource_text=getattr(result, "resource_text", "") or "",
                     analyzer_errors=result.analyzer_errors,
+                    is_template=getattr(result, "is_template", False),
+                    is_listing_failure=getattr(result, "is_listing_failure", False),
                 )
             elif isinstance(result, InstructionsScanResult):
                 filtered_result = InstructionsScanResult(
@@ -610,6 +637,10 @@ def format_results_as_json(
                 "resource_uri": scan_result.resource_uri,
                 "resource_name": scan_result.resource_name,
                 "resource_mime_type": scan_result.resource_mime_type,
+                "is_template": getattr(scan_result, "is_template", False),
+                "is_listing_failure": bool(
+                    getattr(scan_result, "is_listing_failure", False)
+                ),
                 "status": scan_result.status,
                 "findings": {},
                 "is_safe": scan_result.is_safe,

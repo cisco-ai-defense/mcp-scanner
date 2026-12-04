@@ -27,6 +27,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from ..config.constants import MCPScannerConstants
 from ..utils.logging_config import get_logger
 from .auth import APIAuthConfig, AuthType
 
@@ -446,6 +447,19 @@ class APIScanRequest(BaseModel):
         return analyzers
 
 
+class ResourceScanRequest(APIScanRequest):
+    """Bulk resource scan. MIME filtering is not part of tool or prompt scans."""
+
+    allowed_mime_types: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "MIME types to analyze for resource scans. Omit to use the "
+            "server default (text/plain, text/html, application/json). "
+            "An empty list scans no MIME type."
+        ),
+    )
+
+
 class SpecificToolScanRequest(APIScanRequest):
     """Request for scanning a single, specific tool via API."""
 
@@ -458,11 +472,13 @@ class SpecificPromptScanRequest(APIScanRequest):
     prompt_name: str
 
 
-class SpecificResourceScanRequest(APIScanRequest):
+class SpecificResourceScanRequest(ResourceScanRequest):
     """Request for scanning a single, specific resource via API."""
 
     resource_uri: str
-    allowed_mime_types: Optional[List[str]] = ["text/plain", "text/html"]
+    allowed_mime_types: Optional[List[str]] = Field(
+        default_factory=lambda: list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
+    )
 
 
 class SpecificInstructionsScanRequest(APIScanRequest):

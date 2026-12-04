@@ -35,7 +35,11 @@ from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client, create_mcp_http_client
-from mcp.types import Tool as MCPTool, Prompt as MCPPrompt
+from mcp.types import (
+    PaginatedRequestParams,
+    Prompt as MCPPrompt,
+    Tool as MCPTool,
+)
 from mcp import StdioServerParameters
 
 try:
@@ -419,11 +423,33 @@ class Scanner:
             resource, "mimeType", None
         )
 
+    @staticmethod
+    def _sdk_field(obj: Any, name: str, alias: str) -> Any:
+        """Read a model field, then its wire alias, then a dict key.
+
+        MCP 2.x models expose ``name`` (for example ``uri_template``).
+        Older objects and test doubles keep the wire alias.
+        """
+        if isinstance(obj, dict):
+            if name in obj:
+                return obj[name]
+            return obj.get(alias)
+        if hasattr(obj, name):
+            return getattr(obj, name)
+        return getattr(obj, alias, None)
+
     @classmethod
     def _resource_mime_is_allowed(
         cls, effective_mime: str, allowed_mime_types: List[str]
     ) -> bool:
-        """Whether a resolved MIME type may be analyzed."""
+        """Whether a resolved MIME type may be analyzed.
+
+        An empty allow list rejects every type, including a missing one.
+        A non-empty list still accepts a missing or unknown type, because
+        the body read may supply the real type.
+        """
+        if not allowed_mime_types:
+            return False
         mime = cls._normalize_mime_type(effective_mime)
         if not mime or mime == "unknown":
             return True
@@ -938,6 +964,8 @@ class Scanner:
                     # the evidence the analyzers saw.
                     resource_description=getattr(result, "resource_description", "") or "",
                     resource_text=getattr(result, "resource_text", "") or "",
+                    is_template=getattr(result, "is_template", False),
+                    is_listing_failure=getattr(result, "is_listing_failure", False),
                 )
                 enriched.meta_filtered_findings = dropped
                 return enriched
@@ -3749,6 +3777,285 @@ class Scanner:
             resource_text=error.excerpt,
         )
 
+    _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
+    _TEMPLATE_DISCOVERY_NAME = "resource template discovery"
+
+    @staticmethod
+    def is_template_listing_failure(result: Any) -> bool:
+        """True only for the synthetic resources/templates/list failure.
+
+        The flag is set when that row is built. A template that reuses the
+        listing URI and name keeps its own safety value.
+        """
+        if isinstance(result, dict):
+            return bool(result.get("is_listing_failure"))
+        return bool(getattr(result, "is_listing_failure", False))
+
+    @staticmethod
+    def _template_analysis_text(
+        name: str, uri_template: str, description: str, title: str = ""
+    ) -> str:
+        """Client-visible template text. The body behind the URI is not read.
+
+        ``title`` is the optional display string clients show in place of
+        ``name``. It is included with the name, URI, and description, and
+        the combined text stays under the same character budget.
+        """
+        parts = []
+        name_text = str(name or "").strip()
+        title_text = str(title or "").strip()
+        if name_text:
+            parts.append(name_text)
+        if title_text and title_text != name_text:
+            parts.append(title_text)
+        for value in (uri_template, description):
+            text = str(value or "").strip()
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+
+    async def _list_resource_templates(
+        self, session, server_url: str
+    ) -> Tuple[List[Any], Optional[BaseException], bool]:
+        """Templates from ``resources/templates/list``, following cursors.
+
+        The second element is set when discovery was incomplete. The third
+        is true after a page was received. A missing-capability error before
+        any page is not an error. A later page error is, even when that
+        first page listed nothing. An empty cursor is still a cursor.
+        """
+        templates: List[Any] = []
+        cursor: Optional[str] = None
+        seen_cursors: set = set()
+        saw_page = False
+        page_limit = MCPScannerConstants.MAX_RESOURCE_TEMPLATE_PAGES
+        timeout = MCPScannerConstants.MCP_CONTENT_READ_TIMEOUT_SECONDS
+        try:
+            for _ in range(page_limit):
+                # SDK 2.3 takes keyword-only params. A positional cursor
+                # raises TypeError before the request is sent. None starts
+                # the list; any other cursor, including "", asks for the
+                # next page.
+                params = (
+                    None
+                    if cursor is None
+                    else PaginatedRequestParams(cursor=cursor)
+                )
+                try:
+                    page = await asyncio.wait_for(
+                        session.list_resource_templates(params=params),
+                        timeout=timeout,
+                    )
+                except TimeoutError as e:
+                    logger.warning(
+                        f"Resource template listing on '{server_url}' "
+                        f"exceeded {timeout}s ({type(e).__name__})"
+                    )
+                    return templates, e, saw_page
+                saw_page = True
+                listed = self._sdk_field(
+                    page, "resource_templates", "resourceTemplates"
+                )
+                if isinstance(listed, list):
+                    templates.extend(listed)
+                cursor = self._sdk_field(page, "next_cursor", "nextCursor")
+                if not isinstance(cursor, str):
+                    return templates, None, True
+                if cursor in seen_cursors:
+                    logger.warning(
+                        f"Server '{server_url}' repeated a resource template "
+                        "cursor; stopping template discovery"
+                    )
+                    return templates, ValueError(
+                        "resource template cursor repeated"
+                    ), True
+                seen_cursors.add(cursor)
+        except McpError as e:
+            # Server error text may carry tokens or scanned content; log only the type.
+            if not saw_page and self._is_missing_capability_error(e):
+                logger.info(
+                    f"Server '{server_url}' does not expose resource templates"
+                )
+                return templates, None, False
+            logger.warning(
+                f"Could not list resource templates on '{server_url}': "
+                f"{type(e).__name__}"
+            )
+            return templates, e, saw_page
+        except Exception as e:
+            logger.warning(
+                f"Could not list resource templates on '{server_url}': "
+                f"{type(e).__name__}"
+            )
+            return templates, e, saw_page
+        logger.warning(
+            f"Stopped listing resource templates on '{server_url}' after "
+            f"{page_limit} pages"
+        )
+        return templates, CoverageLimitExceeded(
+            "resource template page limit reached",
+            observed=page_limit + 1,
+            limit=page_limit,
+        ), True
+
+    def _template_discovery_failure_result(
+        self, error: BaseException
+    ) -> ResourceScanResult:
+        """Failed entry marking template discovery as incomplete."""
+        name = self._TEMPLATE_DISCOVERY_NAME
+        if isinstance(error, CoverageLimitExceeded):
+            result = self._resource_coverage_limit_result(
+                self._TEMPLATE_DISCOVERY_URI, name, "unknown", error
+            )
+        else:
+            finding = build_infrastructure_error_finding(
+                analyzer_name="MCP",
+                subject=name,
+                error=error,
+                context="local",
+            )
+            result = ResourceScanResult(
+                resource_uri=self._TEMPLATE_DISCOVERY_URI,
+                resource_name=name,
+                resource_mime_type="unknown",
+                status="failed",
+                analyzers=[],
+                findings=[finding],
+            )
+        result.is_template = True
+        result.is_listing_failure = True
+        return result
+
+    async def _scan_resource_templates(
+        self,
+        session,
+        server_url: str,
+        analyzers: List[AnalyzerEnum],
+        http_headers: Optional[dict] = None,
+        remaining: Optional[int] = None,
+        allowed_mime_types: Optional[List[str]] = None,
+        *,
+        quiet_discovery_failure: bool = False,
+    ) -> List[ResourceScanResult]:
+        """Scan the advertised metadata of each resource template.
+
+        A template URI has unfilled parameters, so there is no body to read.
+        Analyzers see the client-visible name, display title, URI template,
+        and description as text/plain. The advertised body MIME does not
+        skip that text when text/plain is allowed.
+        """
+        aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
+        if remaining is None:
+            remaining = aggregate_limit
+        analyzed = 0
+        results: List[ResourceScanResult] = []
+        templates, discovery_error, saw_page = (
+            await self._list_resource_templates(session, server_url)
+        )
+        descriptions_allowed = self._resource_mime_is_allowed(
+            "text/plain", allowed_mime_types or []
+        )
+        for template in templates:
+            uri_template = str(
+                self._sdk_field(template, "uri_template", "uriTemplate") or ""
+            )
+            if not uri_template:
+                continue
+            name = getattr(template, "name", None) or ""
+            description = getattr(template, "description", None) or ""
+            title = self._sdk_field(template, "title", "title") or ""
+            mime = (
+                self._normalize_mime_type(self._advertised_resource_mime(template))
+                or "unknown"
+            )
+            analysis_text = self._template_analysis_text(
+                name, uri_template, description, title
+            )
+            if not descriptions_allowed or not analysis_text:
+                results.append(
+                    ResourceScanResult(
+                        resource_uri=uri_template,
+                        resource_name=name,
+                        resource_mime_type=mime,
+                        status="skipped",
+                        analyzers=[],
+                        findings=[],
+                        is_template=True,
+                    )
+                )
+                continue
+            limit_error: Optional[CoverageLimitExceeded] = None
+            if remaining <= 0:
+                limit_error = CoverageLimitExceeded(
+                    "resource scan aggregate budget exhausted",
+                    limit=aggregate_limit,
+                )
+            elif analyzed >= MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES:
+                limit_error = CoverageLimitExceeded(
+                    "resource template count limit reached",
+                    observed=analyzed + 1,
+                    limit=MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES,
+                )
+            else:
+                bounded, limit_error = self._apply_body_budget(
+                    analysis_text,
+                    MCPScannerConstants.MAX_RESOURCE_BODY_CHARS,
+                    remaining,
+                )
+                if limit_error is not None:
+                    remaining = self._consume_rejected_budget(
+                        len(analysis_text), bounded, remaining
+                    )
+                else:
+                    remaining -= len(bounded)
+            if limit_error is not None:
+                result = self._resource_coverage_limit_result(
+                    uri_template, name, mime, limit_error
+                )
+                result.is_template = True
+                results.append(result)
+                continue
+            try:
+                result = await self._analyze_resource(
+                    analysis_text,
+                    uri_template,
+                    name,
+                    description,
+                    "text/plain",
+                    analyzers,
+                    http_headers,
+                )
+                result.resource_mime_type = mime
+                result.is_template = True
+            except Exception as e:
+                logger.error(
+                    "Error analyzing resource template "
+                    f"'{uri_template}': {type(e).__name__}"
+                )
+                result = ResourceScanResult(
+                    resource_uri=uri_template,
+                    resource_name=name,
+                    resource_mime_type=mime,
+                    status="failed",
+                    analyzers=[],
+                    findings=[],
+                    resource_description=description,
+                    is_template=True,
+                )
+            analyzed += 1
+            results.append(result)
+        # A probe that fails before any page, on a server that did not
+        # advertise resources, stays an empty scan. A timeout, a page cap,
+        # or any error after a page was received is incomplete discovery.
+        if discovery_error is not None and not (
+            quiet_discovery_failure
+            and not saw_page
+            and not isinstance(discovery_error, CoverageLimitExceeded)
+            and not isinstance(discovery_error, TimeoutError)
+        ):
+            results.append(self._template_discovery_failure_result(discovery_error))
+        return results
+
     async def scan_remote_server_resources(
         self,
         server_url: str,
@@ -3766,7 +4073,7 @@ class Scanner:
             auth (Optional[Auth]): Authentication configuration for the server. Defaults to None.
             analyzers (Optional[List[AnalyzerEnum]]): List of analyzers to run. Defaults to API and LLM.
             http_headers (Optional[dict]): Optional HTTP headers to pass to analyzers.
-            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain and text/html.
+            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain, text/html, and application/json.
 
         Returns:
             List[ResourceScanResult]: The results of the scan for each resource.
@@ -3788,7 +4095,7 @@ class Scanner:
 
         # Default allowed MIME types
         if allowed_mime_types is None:
-            allowed_mime_types = ["text/plain", "text/html"]
+            allowed_mime_types = list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
 
         # Validate that requested analyzers have required configuration
         self._validate_analyzer_requirements(analyzers)
@@ -3803,31 +4110,40 @@ class Scanner:
                 tenant_id=tenant_id,
             )
 
-            # Capability gate: if the InitializeResult didn't advertise
-            # resources support, don't bother calling list_resources — many
-            # real servers return HTTP 404 for the unsupported method which
-            # the MCP SDK relabels as "Session terminated".
-            if self._server_supports_capability(session, "resources") is False:
+            # Skip resources/list when the server did not advertise it.
+            # Many servers answer that call with HTTP 404, which the SDK
+            # relabels as "Session terminated". Template discovery still
+            # runs: a missing static list is not an empty scan.
+            resource_list = None
+            resources_advertised = (
+                self._server_supports_capability(session, "resources") is not False
+            )
+            if not resources_advertised:
                 logger.info(
-                    f"Server '{server_url}' did not advertise resources capability; skipping resource scan"
+                    "Server '%s' did not advertise resources; "
+                    "scanning resource templates",
+                    server_url,
                 )
-                return []
-
-            # List all resources
-            try:
-                resource_list = await session.list_resources()
-            except McpError as e:
-                if self._is_missing_capability_error(e):
+            else:
+                try:
+                    resource_list = await session.list_resources()
+                except McpError as e:
+                    if not self._is_missing_capability_error(e):
+                        raise
                     logger.warning(
-                        f"Server '{server_url}' does not expose resources: {e}"
+                        "Server '%s' does not expose resources (%s); "
+                        "scanning resource templates",
+                        server_url,
+                        type(e).__name__,
                     )
-                    return []
-                raise
 
             results = []
             aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
             remaining = aggregate_limit
-            for resource in resource_list.resources:
+            static_resources = (
+                [] if resource_list is None else resource_list.resources
+            )
+            for resource in static_resources:
                 resource_mime = self._advertised_resource_mime(resource)
                 if remaining <= 0:
                     results.append(
@@ -3846,7 +4162,7 @@ class Scanner:
                 # the effective type for this early decision, so the result
                 # reports that value rather than the raw advertisement.
                 listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-                if resource_mime and not self._resource_mime_is_allowed(
+                if not self._resource_mime_is_allowed(
                     listed_mime, allowed_mime_types
                 ):
                     logger.info(
@@ -4026,6 +4342,20 @@ class Scanner:
                         )
                     )
 
+            results.extend(
+                await self._scan_resource_templates(
+                    session,
+                    server_url,
+                    analyzers,
+                    http_headers,
+                    remaining,
+                    allowed_mime_types,
+                    quiet_discovery_failure=(
+                        resource_list is None and not resources_advertised
+                    ),
+                )
+            )
+
             # Run meta-analysis if enabled (post-pass on all resource results)
             results = await self._run_meta_analysis_on_resource_results(
                 results, analyzers
@@ -4058,7 +4388,7 @@ class Scanner:
             auth (Optional[Auth]): Authentication configuration for the server. Defaults to None.
             analyzers (Optional[List[AnalyzerEnum]]): List of analyzers to run. Defaults to API and LLM.
             http_headers (Optional[dict]): Optional HTTP headers to pass to analyzers.
-            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain and text/html.
+            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain, text/html, and application/json.
 
         Returns:
             ResourceScanResult: The result of the scan.
@@ -4085,7 +4415,7 @@ class Scanner:
 
         # Default allowed MIME types
         if allowed_mime_types is None:
-            allowed_mime_types = ["text/plain", "text/html"]
+            allowed_mime_types = list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
 
         # Validate that requested analyzers have required configuration
         self._validate_analyzer_requirements(analyzers)
@@ -4138,7 +4468,7 @@ class Scanner:
             # Check if MIME type is allowed. The normalized list MIME is
             # the effective type for this early decision.
             listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-            if resource_mime and not self._resource_mime_is_allowed(
+            if not self._resource_mime_is_allowed(
                 listed_mime, allowed_mime_types
             ):
                 logger.info(

@@ -43,6 +43,7 @@ from rich.table import Table
 from mcpscanner.utils.logging_config import get_logger
 
 from mcpscanner import Config, Scanner
+from mcpscanner.config.constants import MCPScannerConstants
 from mcpscanner.core.models import AnalyzerEnum
 from mcpscanner.core.report_generator import (
     OutputFormat,
@@ -875,21 +876,17 @@ def display_resource_results_table(
         status = result.get("status", "unknown")
 
         if status in {"completed", "partial"}:
-            status_icon = _safety_status_icon(result.get("is_safe"))
+            status_icon = _safety_status_icon(_cli_resource_is_safe(result))
         elif status == "skipped":
             status_icon = _status_marker("⏭️", "[SKIPPED]")
         else:
             status_icon = _status_marker("❌", "[FAILED]")
 
-        resource_name = result.get("resource_name", "Unknown")
+        resource_name = _resource_display_name(result)
         uri = result.get("resource_uri", "N/A")
         uri_short = uri[:40] + "..." if len(uri) > 40 else uri
         mime_type = result.get("resource_mime_type", "unknown")
-        findings_count = (
-            len(result.get("findings", []))
-            if status in {"completed", "partial"}
-            else "-"
-        )
+        findings_count = _resource_table_findings(result)
 
         table_data.append(
             [status_icon, resource_name, uri_short, mime_type, findings_count, status]
@@ -903,9 +900,9 @@ def display_resource_results_table(
     partial = [r for r in results if r.get("status") == "partial"]
     skipped = [r for r in results if r.get("status") == "skipped"]
     failed = [r for r in results if r.get("status") == "failed"]
-    safe = sum(1 for r in results if r.get("is_safe") is True)
-    unsafe = sum(1 for r in results if r.get("is_safe") is False)
-    unknown = sum(1 for r in results if r.get("is_safe") is None)
+    safe = sum(1 for r in results if _cli_resource_is_safe(r) is True)
+    unsafe = sum(1 for r in results if _cli_resource_is_safe(r) is False)
+    unknown = sum(1 for r in results if _cli_resource_is_safe(r) is None)
 
     print(
         f"\n📊 Summary: {len(results)} total | {len(completed)} completed | {len(partial)} partial | {len(skipped)} skipped | {len(failed)} failed"
@@ -1003,6 +1000,76 @@ def display_prompt_results(
             print()
 
 
+def _is_template_discovery(result: Any) -> bool:
+    """The synthetic row for a failed resources/templates/list call."""
+    return Scanner.is_template_listing_failure(result)
+
+
+def _cli_resource_is_safe(result: Any) -> Optional[bool]:
+    """Public safety. A failed template listing is incomplete coverage."""
+    if _is_template_discovery(result):
+        return None
+    if isinstance(result, dict):
+        return result.get("is_safe")
+    return getattr(result, "is_safe", None)
+
+
+def _resource_table_findings(result: Dict[str, Any]) -> Any:
+    """Finding cell. A failed infrastructure row shows the error type."""
+    status = result.get("status", "unknown")
+    if status in {"completed", "partial"}:
+        return len(result.get("findings") or [])
+    for finding in _infrastructure_findings(result):
+        details = finding.get("details") or {}
+        error_type = details.get("error_type") if isinstance(details, dict) else None
+        if error_type:
+            return str(error_type)
+    return "-"
+
+
+def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        finding
+        for finding in (result.get("findings") or [])
+        if finding.get("threat_category") == "ANALYZER INFRASTRUCTURE"
+    ]
+
+
+def _template_metadata_analyzed(result: Dict[str, Any]) -> bool:
+    """True when analyzers ran on the template's advertised metadata.
+
+    A failed status with analyzer errors means every invocation failed
+    after the metadata was sent. A coverage limit has no analyzer errors
+    because the analyzers were not called.
+    """
+    if result.get("status") in {"completed", "partial"}:
+        return True
+    return bool(result.get("analyzer_errors"))
+
+
+def _resource_display_name(result: Dict[str, Any]) -> str:
+    """Label a template so its description scan is not read as a body scan."""
+    name = result.get("resource_name") or "Unknown"
+    if result.get("is_template") and not _is_template_discovery(result):
+        if _template_metadata_analyzed(result):
+            return f"{name} (template description)"
+        if result.get("status") == "skipped":
+            return f"{name} (template skipped)"
+        return f"{name} (template not scanned)"
+    return name
+
+
+def _print_resource_identity(resource: Dict[str, Any]) -> None:
+    print(f"   URI: {resource.get('resource_uri', 'N/A')}")
+    print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+    if _is_template_discovery(resource):
+        print("   Template listing did not finish.")
+    elif resource.get("is_template") and _template_metadata_analyzed(resource):
+        print("   Scanned template metadata; the resource body was not read.")
+    elif resource.get("is_template"):
+        print("   Template metadata was not scanned.")
+
+
 def display_resource_results(
     results: List[Dict[str, Any]], server_url: str, detailed: bool = False
 ) -> None:
@@ -1028,24 +1095,42 @@ def display_resource_results(
     print(f"Skipped: {len(skipped)}")
     print(f"Failed: {len(failed)}")
 
-    safe_resources = [r for r in results if r.get("is_safe") is True]
-    unsafe_resources = [r for r in results if r.get("is_safe") is False]
-    incomplete_resources = [r for r in results if r.get("is_safe") is None]
+    safe_resources = [r for r in results if _cli_resource_is_safe(r) is True]
+    unsafe_resources = [r for r in results if _cli_resource_is_safe(r) is False]
+    incomplete_resources = [
+        r for r in results if _cli_resource_is_safe(r) is None
+    ]
 
     print(f"Safe resources: {len(safe_resources)}")
     print(f"Unsafe resources: {len(unsafe_resources)}")
     print(f"Incomplete resources: {len(incomplete_resources)}")
+    template_count = sum(
+        1
+        for r in results
+        if r.get("is_template")
+        and not _is_template_discovery(r)
+        and _template_metadata_analyzed(r)
+    )
+    if template_count:
+        print(
+            f"Template descriptions: {template_count} "
+            "(resource bodies were not read)"
+        )
 
     # Display unsafe resources
     if unsafe_resources:
         print("\n=== Unsafe Resources ===\n")
         for i, resource in enumerate(unsafe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
 
             findings = resource.get("findings", [])
             print(f"   Findings: {len(findings)}")
+            if not detailed:
+                for finding in _infrastructure_findings(resource):
+                    summary = finding.get("summary") or ""
+                    if summary:
+                        print(f"   {summary}")
 
             if detailed and findings:
                 for j, finding in enumerate(findings, 1):
@@ -1087,8 +1172,15 @@ def display_resource_results(
         print("\n=== Incomplete Resources ===\n")
         for resource in incomplete_resources:
             print(
-                f"{resource.get('resource_name', 'Unknown')}: {resource.get('status', 'unknown')}"
+                f"{_resource_display_name(resource)}: "
+                f"{resource.get('status', 'unknown')}"
             )
+            if _is_template_discovery(resource):
+                print("   Template listing did not finish.")
+            for finding in _infrastructure_findings(resource):
+                summary = finding.get("summary") or ""
+                if summary:
+                    print(f"   {summary}")
             for error in resource.get("analyzer_errors", []):
                 print(f"   {error.get('analyzer', 'Unknown')} analyzer failed")
 
@@ -1096,18 +1188,16 @@ def display_resource_results(
     if detailed and safe_resources:
         print("\n=== Safe Resources ===\n")
         for i, resource in enumerate(safe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
     # Display skipped resources if any
     if skipped and detailed:
         print("\n=== Skipped Resources ===\n")
         for i, resource in enumerate(skipped, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
 
@@ -1340,7 +1430,7 @@ async def main():
     )
     p_static.add_argument(
         "--mime-types",
-        default="text/plain,text/html",
+        default=",".join(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES),
         help="Comma-separated MIME types for resource scanning (default: %(default)s)",
     )
 
@@ -1413,7 +1503,7 @@ async def main():
     )
     p_resources.add_argument(
         "--mime-types",
-        default="text/plain,text/html",
+        default=",".join(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES),
         help="Comma-separated list of allowed MIME types (default: %(default)s)",
     )
 
@@ -2085,9 +2175,11 @@ async def main():
 
             # Scan resources
             if resources_file:
-                mime_types = getattr(args, "mime_types", "text/plain,text/html")
+                mime_types = getattr(args, "mime_types", None)
                 mime_types_list = (
-                    mime_types.split(",") if mime_types else ["text/plain", "text/html"]
+                    mime_types.split(",")
+                    if mime_types
+                    else list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
                 )
                 resources_results = await static.scan_resources_file(
                     resources_file, allowed_mime_types=mime_types_list
@@ -2349,13 +2441,19 @@ async def main():
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
                         "status": result.status,
-                        "is_safe": result.is_safe,
+                        "is_listing_failure": bool(
+                            getattr(result, "is_listing_failure", False)
+                        ),
+                        "is_safe": _cli_resource_is_safe(result),
                         "analyzer_errors": result.analyzer_errors,
                         "findings": [
                             {
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy
@@ -2380,14 +2478,21 @@ async def main():
                         "resource_uri": str(r.resource_uri),
                         "resource_name": r.resource_name,
                         "resource_mime_type": r.resource_mime_type,
+                        "is_template": getattr(r, "is_template", False),
+                        "is_listing_failure": bool(
+                            getattr(r, "is_listing_failure", False)
+                        ),
                         "status": r.status,
-                        "is_safe": r.is_safe,
+                        "is_safe": _cli_resource_is_safe(r),
                         "analyzer_errors": r.analyzer_errors,
                         "findings": [
                             {
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy
