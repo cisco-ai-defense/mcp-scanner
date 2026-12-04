@@ -372,47 +372,162 @@ async def test_behavioral_cli_finding_next_to_failed_function_completes(capsys):
         os.unlink(temp_path)
 
 
+def _vulnerability_finding(name: str, path: str) -> SecurityFinding:
+    return SecurityFinding(
+        severity="MEDIUM",
+        summary="Line 1: description mismatch",
+        threat_category="GENERAL DESCRIPTION-CODE MISMATCH",
+        analyzer="Behavioral",
+        details={
+            "function_name": name,
+            "decorator_type": "mcp.tool",
+            "line_number": 1,
+            "source_file": path,
+            "threat_vulnerability_classification": "VULNERABILITY",
+        },
+    )
+
+
+async def _run_behavioral_cli(fake_analyze, temp_path, extra_args=()):
+    """Run ``mcp-scanner behavioral --raw`` and return its exit code."""
+    with (
+        patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+        _patched_env(),
+    ):
+        test_args = ["mcp-scanner", "behavioral", temp_path, "--raw", *extra_args]
+        with restore_mcpscanner_logging():
+            with patch("sys.argv", test_args):
+                try:
+                    await main()
+                except SystemExit as exc:
+                    return exc.code
+    return 0
+
+
 @pytest.mark.asyncio
 async def test_behavioral_cli_dropped_vulnerability_does_not_hide_failure(capsys):
     """A VULNERABILITY finding is filtered out of the output, so it is not a
-    verdict: a failed alignment call beside it still exits 1 and is named."""
+    verdict. With nothing left to report, the scan fails before writing an
+    empty result to stdout or ``--output``."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+    out_fd, out_path = tempfile.mkstemp(suffix=".json")
+    os.close(out_fd)
+
+    try:
+        fake_analyze = _fake_analyze_returning(
+            lambda: [
+                _unknown_finding("fetch", temp_path),
+                _vulnerability_finding("sloppy", temp_path),
+            ]
+        )
+        code = await _run_behavioral_cli(
+            fake_analyze, temp_path, ["--output", out_path]
+        )
+
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "could not be completed reliably" in captured.err
+        assert "fetch" in captured.err
+        assert "reported above" not in captured.err
+        assert captured.out.strip() == ""
+        with open(out_path, encoding="utf-8") as fh:
+            assert fh.read() == ""
+    finally:
+        os.unlink(temp_path)
+        os.unlink(out_path)
+
+
+@pytest.mark.asyncio
+async def test_behavioral_cli_dropped_vulnerability_next_to_safe_tool(capsys):
+    """With a SAFE tool beside the dropped VULNERABILITY row and the failed
+    function, the SAFE tool is reported and the scan still exits 1."""
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
         f.write("pass\n")
         temp_path = f.name
 
     try:
-        medium = SecurityFinding(
-            severity="MEDIUM",
-            summary="Line 1: description mismatch",
-            threat_category="GENERAL DESCRIPTION-CODE MISMATCH",
-            analyzer="Behavioral",
-            details={
-                "function_name": "sloppy",
-                "decorator_type": "mcp.tool",
-                "line_number": 1,
-                "source_file": temp_path,
-                "threat_vulnerability_classification": "VULNERABILITY",
-            },
-        )
         fake_analyze = _fake_analyze_returning(
-            lambda: [_unknown_finding("fetch", temp_path), medium]
+            lambda: [
+                _unknown_finding("fetch", temp_path),
+                _vulnerability_finding("sloppy", temp_path),
+                _safe_finding("ping", temp_path),
+            ]
         )
-        with (
-            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
-            _patched_env(),
-        ):
-            test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
-            with restore_mcpscanner_logging():
-                with patch("sys.argv", test_args):
-                    with pytest.raises(SystemExit) as excinfo:
-                        await main()
+        code = await _run_behavioral_cli(fake_analyze, temp_path)
 
-        assert excinfo.value.code == 1
+        assert code == 1
         captured = capsys.readouterr()
         assert "could not be completed reliably" in captured.err
         assert "fetch" in captured.err
         payload = json.loads(captured.out)
+        assert {row.get("tool_name") for row in payload} == {"ping"}
         assert all(row.get("is_safe") for row in payload)
+    finally:
+        os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stats, analysis_errors",
+    [
+        # A file failed to read or extract: counted, but no UNKNOWN row.
+        ({"skipped_error": 0}, 1),
+        # The orchestrator recorded a failure without a synthetic finding.
+        ({"skipped_error": 1}, 0),
+    ],
+)
+async def test_behavioral_cli_failure_without_unknown_row_is_not_clean(
+    capsys, stats, analysis_errors
+):
+    """Analysis failures that only show up in the analyzer's tallies still
+    make a SAFE-only scan exit 1, after the completed tools are reported."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    try:
+
+        async def fake_analyze(self, content, context):
+            self.alignment_orchestrator = MagicMock()
+            self.alignment_orchestrator.get_statistics.return_value = stats
+            self.analysis_errors = analysis_errors
+            self.analyzed_functions = []
+            return [_safe_finding("ping", temp_path)]
+
+        code = await _run_behavioral_cli(fake_analyze, temp_path)
+
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "could not be completed reliably" in captured.err
+        assert "analysis failed for part of the source" in captured.err
+        payload = json.loads(captured.out)
+        assert {row.get("tool_name") for row in payload} == {"ping"}
+    finally:
+        os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
+async def test_behavioral_cli_names_unknown_function_when_name_missing(capsys):
+    """An errored function without a name is reported as ``unknown``, not
+    ``None``."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    try:
+        nameless = _unknown_finding("fetch", temp_path)
+        nameless.details["function_name"] = None
+        fake_analyze = _fake_analyze_returning(
+            lambda: [nameless, _safe_finding("ping", temp_path)]
+        )
+        code = await _run_behavioral_cli(fake_analyze, temp_path)
+
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "alignment check failed for unknown" in captured.err
+        assert "None" not in captured.err
     finally:
         os.unlink(temp_path)
 

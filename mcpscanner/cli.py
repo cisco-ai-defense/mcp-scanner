@@ -1291,7 +1291,7 @@ def _static_scan_label(args: argparse.Namespace) -> str:
 
 async def main():
     """Main entry point for the script."""
-    behavioral_incomplete_functions: List[str] = []
+    behavioral_incomplete_reasons: List[str] = []
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -2567,7 +2567,10 @@ async def main():
             ]
             errored_functions = sorted(
                 {
-                    str((getattr(f, "details", None) or {}).get("function_name"))
+                    str(
+                        (getattr(f, "details", None) or {}).get("function_name")
+                        or "unknown"
+                    )
                     for f in findings
                     if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
                 }
@@ -2615,8 +2618,29 @@ async def main():
             # tools, then exit 1 after the output is written so CI does not
             # read the scan as clean.
             has_verdict = any(not result.get("is_safe", False) for result in results)
-            if errored_functions and not has_verdict:
-                behavioral_incomplete_functions = errored_functions
+            # Failures that never produced an UNKNOWN row (an unreadable file,
+            # an extraction crash, a skipped_error without a synthetic finding)
+            # are only visible in the analyzer's tallies, so check those too.
+            had_analysis_failure = bool(errored_functions) or (
+                analysis_scan_status(analyzer, []) == "error"
+            )
+            if had_analysis_failure and not has_verdict:
+                failed_scope = (
+                    "alignment check failed for " + ", ".join(errored_functions)
+                    if errored_functions
+                    else "analysis failed for part of the source"
+                )
+                if not results:
+                    # Nothing left to report: fail before writing an empty,
+                    # clean-looking result to stdout or --output.
+                    print(
+                        "Scan Error: behavioral scan could not be completed "
+                        f"reliably: {failed_scope} (see log) and no tool "
+                        "could be reported; zero findings is not a safe verdict",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                behavioral_incomplete_reasons = [failed_scope]
 
             # Save output if requested
             if args.output:
@@ -3172,11 +3196,10 @@ async def main():
             results_dict = {"server_url": server_label, "scan_results": results}
             display_results(results_dict, detailed=args.detailed)
 
-    if behavioral_incomplete_functions:
+    if behavioral_incomplete_reasons:
         print(
             "Scan Error: behavioral scan could not be completed reliably: "
-            "alignment check failed for "
-            + ", ".join(behavioral_incomplete_functions)
+            + "; ".join(behavioral_incomplete_reasons)
             + " (see log); the other tools are reported above",
             file=sys.stderr,
         )
