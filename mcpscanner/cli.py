@@ -2572,10 +2572,6 @@ async def main():
                     if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
                 }
             )
-            has_verdict = any(
-                (getattr(f, "severity", "") or "").upper() != "SAFE"
-                for f in conclusive_findings
-            )
             if analysis_scan_status(analyzer, conclusive_findings) == "error":
                 # Nothing conclusive was analysed at all.
                 print(
@@ -2586,12 +2582,6 @@ async def main():
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if errored_functions and not has_verdict:
-                # Some functions are SAFE but others were never analysed:
-                # report the completed tools, then exit 1 after the output
-                # is written so CI does not read the scan as clean.
-                behavioral_incomplete_functions = errored_functions
-
             # Build a result entry for every analyzed MCP tool — including
             # tools with no findings (is_safe=True). This ensures the scan
             # output enumerates ALL tools detected during the scan, not only
@@ -2618,6 +2608,15 @@ async def main():
                     filtered_results.append(result)
 
             results = filtered_results
+
+            # A verdict is only a finding this command reports. The filter
+            # above drops VULNERABILITY rows, so they must not hide a failed
+            # alignment call. With no unsafe row left, report the completed
+            # tools, then exit 1 after the output is written so CI does not
+            # read the scan as clean.
+            has_verdict = any(not result.get("is_safe", False) for result in results)
+            if errored_functions and not has_verdict:
+                behavioral_incomplete_functions = errored_functions
 
             # Save output if requested
             if args.output:

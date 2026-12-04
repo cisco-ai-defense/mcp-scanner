@@ -373,6 +373,51 @@ async def test_behavioral_cli_finding_next_to_failed_function_completes(capsys):
 
 
 @pytest.mark.asyncio
+async def test_behavioral_cli_dropped_vulnerability_does_not_hide_failure(capsys):
+    """A VULNERABILITY finding is filtered out of the output, so it is not a
+    verdict: a failed alignment call beside it still exits 1 and is named."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    try:
+        medium = SecurityFinding(
+            severity="MEDIUM",
+            summary="Line 1: description mismatch",
+            threat_category="GENERAL DESCRIPTION-CODE MISMATCH",
+            analyzer="Behavioral",
+            details={
+                "function_name": "sloppy",
+                "decorator_type": "mcp.tool",
+                "line_number": 1,
+                "source_file": temp_path,
+                "threat_vulnerability_classification": "VULNERABILITY",
+            },
+        )
+        fake_analyze = _fake_analyze_returning(
+            lambda: [_unknown_finding("fetch", temp_path), medium]
+        )
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            _patched_env(),
+        ):
+            test_args = ["mcp-scanner", "behavioral", temp_path, "--raw"]
+            with restore_mcpscanner_logging():
+                with patch("sys.argv", test_args):
+                    with pytest.raises(SystemExit) as excinfo:
+                        await main()
+
+        assert excinfo.value.code == 1
+        captured = capsys.readouterr()
+        assert "could not be completed reliably" in captured.err
+        assert "fetch" in captured.err
+        payload = json.loads(captured.out)
+        assert all(row.get("is_safe") for row in payload)
+    finally:
+        os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
 async def test_behavioral_cli_clean_scan_still_exits_zero(capsys):
     """No findings and no analysis errors is a genuine clean scan."""
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
