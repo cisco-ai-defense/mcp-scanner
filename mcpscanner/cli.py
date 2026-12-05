@@ -92,17 +92,64 @@ console = Console(soft_wrap=True, emoji=False, highlight=False)
 error_console = Console(stderr=True, soft_wrap=True, emoji=False, highlight=False)
 
 
+def _ensure_encodable_stdio() -> None:
+    """Keep report output from crashing on a narrow stdout/stderr encoding.
+
+    When stdout is redirected to a file or pipe (``> report.txt``, ``| tee``,
+    a CI log collector), Python encodes it with the locale code page instead
+    of the console's UTF-8 -- e.g. cp1252 on English Windows or cp950 on
+    Traditional Chinese Windows. The report formats use emoji severity
+    markers that those code pages cannot represent, so ``print()`` raised
+    ``UnicodeEncodeError`` after the scan had already finished.
+
+    Only streams that are not UTF-8 and whose error handler raises on
+    unencodable characters (``strict``, or ``surrogateescape`` which Python
+    may pick for redirected stdio) are touched; their encoding is kept, and
+    characters it cannot represent are written as ``?`` instead of aborting
+    the run.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        encoding = (getattr(stream, "encoding", None) or "").lower()
+        if encoding.replace("-", "").replace("_", "") in ("utf8", "utf8sig"):
+            continue
+        errors = getattr(stream, "errors", None) or "strict"
+        if errors not in ("strict", "surrogateescape", "surrogatepass"):
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):
+            # Stream already closed or not reconfigurable; leave it as is.
+            pass
+
+
 def _get_endpoint_from_env() -> str:
     return os.environ.get("MCP_SCANNER_ENDPOINT", "")
+
+
+def _status_marker(icon: str, text: str) -> str:
+    """Return ``icon``, or the ASCII ``text`` when stdout cannot encode it.
+
+    On a narrow stdout (cp1252, cp950, ...) _ensure_encodable_stdio() writes
+    every unencodable icon as ``?``, so different statuses would look alike.
+    """
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        icon.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return text
+    return icon
 
 
 def _safety_status_icon(is_safe: Optional[bool]) -> str:
     """Render safe, unsafe, and unknown outcomes distinctly."""
     if is_safe is True:
-        return "✅"
+        return _status_marker("✅", "[SAFE]")
     if is_safe is False:
-        return "⚠️"
-    return "❌"
+        return _status_marker("⚠️", "[UNSAFE]")
+    return _status_marker("❌", "[UNKNOWN]")
 
 
 def _parse_custom_headers(header_list: Optional[List[str]]) -> Dict[str, str]:
@@ -830,9 +877,9 @@ def display_resource_results_table(
         if status in {"completed", "partial"}:
             status_icon = _safety_status_icon(result.get("is_safe"))
         elif status == "skipped":
-            status_icon = "⏭️"
+            status_icon = _status_marker("⏭️", "[SKIPPED]")
         else:
-            status_icon = "❌"
+            status_icon = _status_marker("❌", "[FAILED]")
 
         resource_name = result.get("resource_name", "Unknown")
         uri = result.get("resource_uri", "N/A")
@@ -1224,8 +1271,27 @@ def display_instructions_results(
             print()
 
 
+def _static_scan_label(args: argparse.Namespace) -> str:
+    """Report label for ``static`` scans: the files that were scanned.
+
+    ``static`` reads local JSON files and never contacts a server, so the
+    global ``--server-url`` default must not be shown as the scan target.
+    """
+    files = [
+        path
+        for path in (
+            getattr(args, "tools", None),
+            getattr(args, "prompts", None),
+            getattr(args, "resources", None),
+        )
+        if path
+    ]
+    return f"static:{','.join(files)}"
+
+
 async def main():
     """Main entry point for the script."""
+    behavioral_incomplete_reasons: List[str] = []
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -2486,6 +2552,39 @@ async def main():
                 source_path, context={"file_path": source_path}
             )
 
+            # Zero findings after every LLM call (or parse) failed is not a
+            # clean result. Use the same guard as pypi-scan / npm-scan so CI
+            # can't read a scan that analysed nothing as safe.
+            from mcpscanner.core.pypi_scanner import analysis_scan_status
+
+            # Functions whose alignment check errored come back as synthetic
+            # UNKNOWN findings, which are not a verdict and are dropped from
+            # the output below. Judge the scan on the remaining findings.
+            conclusive_findings = [
+                f
+                for f in findings
+                if (getattr(f, "severity", "") or "").upper() != "UNKNOWN"
+            ]
+            errored_functions = sorted(
+                {
+                    str(
+                        (getattr(f, "details", None) or {}).get("function_name")
+                        or "unknown"
+                    )
+                    for f in findings
+                    if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
+                }
+            )
+            if analysis_scan_status(analyzer, conclusive_findings) == "error":
+                # Nothing conclusive was analysed at all.
+                print(
+                    "Scan Error: behavioral scan could not be completed "
+                    "reliably: analysis failed and no conclusive finding remains "
+                    "(see log); "
+                    "zero findings is not a safe verdict",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             # Build a result entry for every analyzed MCP tool — including
             # tools with no findings (is_safe=True). This ensures the scan
             # output enumerates ALL tools detected during the scan, not only
@@ -2512,6 +2611,36 @@ async def main():
                     filtered_results.append(result)
 
             results = filtered_results
+
+            # A verdict is only a finding this command reports. The filter
+            # above drops VULNERABILITY rows, so they must not hide a failed
+            # alignment call. With no unsafe row left, report the completed
+            # tools, then exit 1 after the output is written so CI does not
+            # read the scan as clean.
+            has_verdict = any(not result.get("is_safe", False) for result in results)
+            # Failures that never produced an UNKNOWN row (an unreadable file,
+            # an extraction crash, a skipped_error without a synthetic finding)
+            # are only visible in the analyzer's tallies, so check those too.
+            had_analysis_failure = bool(errored_functions) or (
+                analysis_scan_status(analyzer, []) == "error"
+            )
+            if had_analysis_failure and not has_verdict:
+                failed_scope = (
+                    "alignment check failed for " + ", ".join(errored_functions)
+                    if errored_functions
+                    else "analysis failed for part of the source"
+                )
+                if not results:
+                    # Nothing left to report: fail before writing an empty,
+                    # clean-looking result to stdout or --output.
+                    print(
+                        "Scan Error: behavioral scan could not be completed "
+                        f"reliably: {failed_scope} (see log) and no tool "
+                        "could be reported; zero findings is not a safe verdict",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                behavioral_incomplete_reasons = [failed_scope]
 
             # Save output if requested
             if args.output:
@@ -2910,6 +3039,8 @@ async def main():
             if getattr(args, "version", None):
                 pkg_spec = f"{args.package}@{args.version}"
             server_label = f"npm:{pkg_spec}"
+        elif hasattr(args, "cmd") and args.cmd == "static":
+            server_label = _static_scan_label(args)
         elif AnalyzerEnum.BEHAVIORAL in selected_analyzers and args.source_path:
             server_label = f"behavioral:{args.source_path}"
         elif args.stdio_command:
@@ -3043,6 +3174,8 @@ async def main():
             server_label = f"npm:{pkg_spec}"
         elif hasattr(args, "cmd") and args.cmd == "vulnerable-package":
             server_label = f"vulnerable-package:{args.scan_path}"
+        elif hasattr(args, "cmd") and args.cmd == "static":
+            server_label = _static_scan_label(args)
 
         # Handle prompts, resources, and instructions with detailed view
         if hasattr(args, "cmd") and args.cmd == "prompts":
@@ -3063,12 +3196,23 @@ async def main():
             results_dict = {"server_url": server_label, "scan_results": results}
             display_results(results_dict, detailed=args.detailed)
 
+    if behavioral_incomplete_reasons:
+        print(
+            "Scan Error: behavioral scan could not be completed reliably: "
+            + "; ".join(behavioral_incomplete_reasons)
+            + " (see log); the other tools are reported above",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
 
 def cli_entry_point():
     """Entry point for the mcp-scanner CLI command."""
     import sys
     import logging
     import warnings
+
+    _ensure_encodable_stdio()
 
     # Suppress warnings from MCP library cleanup issues
     warnings.filterwarnings(
@@ -3109,4 +3253,5 @@ def cli_entry_point():
 
 
 if __name__ == "__main__":
+    _ensure_encodable_stdio()
     asyncio.run(main())
