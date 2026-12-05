@@ -257,6 +257,11 @@ def test_find_js_files_falls_back_to_build_output_only_package(
         # The usual bin shim: shebang plus a bare require.
         ("cli.js", '#!/usr/bin/env node\nrequire("./dist/cli.js")\n'),
         ("cli.mjs", '#!/usr/bin/env node\nimport "./dist/cli.mjs";\n'),
+        # A re-export split across lines, as formatters write it.
+        ("index.js", 'module.exports = require(\n  "./dist/index.js"\n);\n'),
+        ("index.mjs", 'export {\n  run,\n  stop,\n} from "./dist/index.mjs";\n'),
+        # Two forwarding statements on one line.
+        ("index.js", "'use strict'; module.exports = require('./dist');\n"),
     ],
 )
 def test_find_js_files_falls_back_past_root_declaration_or_reexport(
@@ -289,6 +294,29 @@ def test_find_js_files_root_entry_with_code_keeps_skipping_build_output(
     )
     (tmp_path / "dist").mkdir()
     (tmp_path / "dist" / "index.js").write_text("exports.wrap = () => 1;\n")
+
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    files = analyzer._find_js_files(str(tmp_path))
+
+    assert [Path(f).relative_to(tmp_path).as_posix() for f in files] == ["index.js"]
+    assert jmod.effective_js_skip_dirs(tmp_path) == jmod._SKIP_DIRS
+
+
+@pytest.mark.parametrize(
+    "root_text",
+    [
+        "module.exports = require('./dist'); module.exports.extra = 1;\n",
+        'module.exports = require(\n  "./dist"\n);\nconsole.log("start");\n',
+    ],
+)
+def test_find_js_files_reexport_plus_code_keeps_skipping_build_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_text: str
+) -> None:
+    """A forwarding statement next to code of its own is still source."""
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    (tmp_path / "index.js").write_text(root_text)
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("exports.run = () => 1;\n")
 
     analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
     files = analyzer._find_js_files(str(tmp_path))

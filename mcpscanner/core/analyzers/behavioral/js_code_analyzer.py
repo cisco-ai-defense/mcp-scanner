@@ -92,6 +92,10 @@ _JS_COMMENTS = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
 # e.g. ``module.exports = require('./dist'); // generated``.
 _JS_TRAILING_COMMENT = re.compile(r"""(?<=[;)"'])\s*//[^\n]*$""", re.MULTILINE)
 _JS_SHEBANG = re.compile(r"\A#![^\n]*")
+# Line breaks inside a statement's parentheses or braces, so that
+# ``require(\n  "./dist"\n)`` is matched as one statement.
+_JS_OPEN_BREAK = re.compile(r"([({,])\s*\n\s*")
+_JS_CLOSE_BREAK = re.compile(r"\s*\n\s*([)}])")
 
 
 def _is_declaration_file(path: Path) -> bool:
@@ -114,8 +118,14 @@ def _is_build_reexport_stub(path: Path) -> bool:
         return False
     code = _JS_COMMENTS.sub("", _JS_SHEBANG.sub("", text))
     code = _JS_TRAILING_COMMENT.sub("", code)
-    lines = [line.strip() for line in code.splitlines() if line.strip()]
-    return all(_REEXPORT_STUB_LINE.match(line) for line in lines)
+    code = _JS_CLOSE_BREAK.sub(r"\1", _JS_OPEN_BREAK.sub(r"\1", code))
+    statements = [
+        statement.strip()
+        for line in code.splitlines()
+        for statement in line.split(";")
+        if statement.strip()
+    ]
+    return all(_REEXPORT_STUB_LINE.match(statement) for statement in statements)
 
 
 def _is_primary_js_source(path: Path) -> bool:
