@@ -529,6 +529,40 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
     return _build_behavioral_results(analyzer, findings, source_path)
 
 
+def _discover_detail(exc: BaseException | None) -> str | None:
+    """``discover_message`` on ``exc`` or an exception it wraps.
+
+    Connection helpers raise ``MCPConnectionError`` from the initialize
+    error, so the attribute is on ``__cause__`` (or inside an
+    ``ExceptionGroup``) rather than on the outer error.
+    """
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        detail = getattr(current, "discover_message", None)
+        if detail:
+            return str(detail)
+        for item in getattr(current, "exceptions", ()) or ():
+            found = _discover_detail(item)
+            if found:
+                return found
+        current = current.__cause__
+    return None
+
+
+def _scan_error_text(exc: Exception) -> str:
+    """Text for the CLI panel.
+
+    ``str(exc)`` stays the outer error. ``discover_message`` is not part of
+    that string, so scan logs do not record the server text.
+    """
+    detail = _discover_detail(exc)
+    if not detail:
+        return str(exc)
+    return f"{exc}; server/discover rejected with: {detail}"
+
+
 def _display_scan_error(
     exc: Exception,
     *,
@@ -573,7 +607,7 @@ def _display_scan_error(
         # line break instead of narrower-than-necessary cropping.
         out.print(
             Panel(
-                f"{escape(str(exc))}{tips}",
+                f"{escape(_scan_error_text(exc))}{tips}",
                 title="[bold red]Connection Error[/bold red]",
                 border_style="red",
             ),
@@ -582,7 +616,7 @@ def _display_scan_error(
         return
     out.print(
         Panel(
-            escape(str(exc)),
+            escape(_scan_error_text(exc)),
             title="[bold red]Error scanning server[/bold red]",
             border_style="red",
         ),
