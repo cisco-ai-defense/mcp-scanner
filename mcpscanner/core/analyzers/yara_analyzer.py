@@ -101,6 +101,12 @@ _CONFUSABLE_LETTERS = {
     "\u03a4": "T",
     "\u03a5": "Y",
     "\u03a7": "X",
+    # Apostrophes: rules spell contractions such as "don't" with the ASCII
+    # apostrophe, but editors and language models usually write U+2019.
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201b": "'",
+    "\u02bc": "'",
 }
 
 
