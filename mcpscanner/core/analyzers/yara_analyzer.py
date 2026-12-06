@@ -103,6 +103,16 @@ _CONFUSABLE_LETTERS = {
     "\u03a7": "X",
 }
 
+# Apostrophes that word processors, phones and language models write in place
+# of the ASCII one. Rules spell contractions with "'", so "don\u2019t" has to
+# be read as "don't".
+_TYPOGRAPHIC_APOSTROPHES = {
+    "\u2018": "'",  # left single quotation mark
+    "\u2019": "'",  # right single quotation mark
+    "\u201b": "'",  # single high-reversed-9 quotation mark
+    "\u02bc": "'",  # modifier letter apostrophe
+}
+
 
 def _normalize_for_matching(
     content: str,
@@ -123,6 +133,8 @@ def _normalize_for_matching(
     - Unicode Tag characters (U+E0020..U+E007E) that carry ASCII code points
       invisibly, known as "ASCII smuggling"; these are decoded back to the
       ASCII they encode so the hidden text becomes matchable.
+    - Typographic apostrophes ("don\\u2019t" instead of "don't"), which editors
+      and language models insert by default, folded to the ASCII apostrophe.
 
     Args:
         content: The original content.
@@ -136,8 +148,8 @@ def _normalize_for_matching(
 
     Returns:
         The normalized content used for rule matching. Benign text is
-        unchanged apart from compatibility folding; visible characters are
-        never removed.
+        unchanged apart from compatibility and apostrophe folding; visible
+        characters are never removed.
     """
     normalized = unicodedata.normalize("NFKC", content)
     decoded = "".join(
@@ -146,9 +158,9 @@ def _normalize_for_matching(
     )
     # Combining marks are dropped and lookalike letters are folded so that
     # "igno\u0301re" (combining acute) and "\u0456gnore" (Cyrillic i) match the
-    # same keywords as "ignore".
+    # same keywords as "ignore". Typographic apostrophes are folded the same way.
     folded = "".join(
-        _CONFUSABLE_LETTERS.get(char, char)
+        _CONFUSABLE_LETTERS.get(char) or _TYPOGRAPHIC_APOSTROPHES.get(char, char)
         for char in unicodedata.normalize("NFD", decoded)
         if unicodedata.category(char) != "Mn" or char in _VARIATION_SELECTORS
     )
