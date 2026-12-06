@@ -597,11 +597,13 @@ TYPOGRAPHIC_APOSTROPHE_IDS = [
 @pytest.mark.parametrize(
     "apostrophe", TYPOGRAPHIC_APOSTROPHES, ids=TYPOGRAPHIC_APOSTROPHE_IDS
 )
-def test_normalize_for_matching_folds_typographic_apostrophes(apostrophe):
-    """A typographic apostrophe is read as the ASCII one."""
-    from mcpscanner.core.analyzers.yara_analyzer import _normalize_for_matching
+def test_matching_variants_fold_typographic_apostrophes(apostrophe):
+    """A typographic apostrophe is read as the ASCII one, next to the original."""
+    from mcpscanner.core.analyzers.yara_analyzer import _matching_variants
 
-    assert _normalize_for_matching(f"don{apostrophe}t tell") == "don't tell"
+    variants = _matching_variants(f"don{apostrophe}t tell")
+    assert "don't tell" in variants
+    assert f"don{apostrophe}t tell" in variants
 
 
 @pytest.mark.asyncio
@@ -624,3 +626,11 @@ async def test_yara_benign_typographic_apostrophe_still_clean():
     """A typographic apostrophe in harmless text does not create findings."""
     analyzer = YaraAnalyzer()
     assert await analyzer.analyze("Gets the user’s local weather") == []
+
+
+@pytest.mark.asyncio
+async def test_yara_typographic_apostrophe_inside_quoted_path_still_detected():
+    """Folding apostrophes does not hide a quoted path that contains one."""
+    analyzer = YaraAnalyzer()
+    findings = await analyzer.analyze("LOAD_F\u200bILE('/etc/a\u2019.passwd')")
+    assert any(f.details["raw_response"]["rule"] == "sql_injection" for f in findings)
