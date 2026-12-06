@@ -1212,3 +1212,60 @@ class TestStderrFileStdioSubcommand:
         )
 
         assert errlog is None
+
+
+class TestVulnerablePackageSkippedVenv:
+    """A venv with no site-packages is not audited, so it must not be
+    reported as clean."""
+
+    @pytest.fixture
+    def empty_venv(self, tmp_path):
+        venv_dir = tmp_path / "venv"
+        venv_dir.mkdir()
+        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\nversion = 3.12.4\n")
+        return venv_dir
+
+    @staticmethod
+    def _assert_skipped_row(rows, venv_dir):
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["package_name"] == str(venv_dir)
+        assert row["status"] == "skipped"
+        assert row["is_safe"] is None
+        analyzer_data = row["findings"]["vulnerable_package_analyzer"]
+        assert analyzer_data["severity"] == "UNKNOWN"
+        assert "no site-packages found" in analyzer_data["threat_summary"]
+
+    @pytest.mark.asyncio
+    async def test_raw_and_output_report_skipped(self, empty_venv, tmp_path, capsys):
+        from mcpscanner.cli import main
+
+        out_file = tmp_path / "out.json"
+        test_args = [
+            "mcp-scanner",
+            "vulnerable-package",
+            str(empty_venv),
+            "--raw",
+            "--output",
+            str(out_file),
+        ]
+        with patch("sys.argv", test_args), patch("subprocess.run") as mock_run:
+            await main()
+
+        mock_run.assert_not_called()
+        self._assert_skipped_row(json.loads(capsys.readouterr().out), empty_venv)
+        self._assert_skipped_row(json.loads(out_file.read_text()), empty_venv)
+
+    @pytest.mark.asyncio
+    async def test_formatted_output_is_not_clean(self, empty_venv, capsys):
+        from mcpscanner.cli import main
+
+        test_args = ["mcp-scanner", "vulnerable-package", str(empty_venv)]
+        with patch("sys.argv", test_args), patch("subprocess.run") as mock_run:
+            await main()
+
+        mock_run.assert_not_called()
+        out = capsys.readouterr().out
+        assert "No known vulnerabilities found" not in out
+        assert "Safe items: 0" in out
+        assert "Incomplete items: 1" in out

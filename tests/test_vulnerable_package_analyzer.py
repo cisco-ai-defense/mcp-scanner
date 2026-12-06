@@ -490,6 +490,37 @@ class TestAnalyzePath:
             assert analyzer.analyze_path(str(tmp_path)) == []
         mock_run.assert_not_called()
         assert "No site-packages found" in caplog.text
+        assert analyzer.last_skip_reason == (
+            f"no site-packages found under virtual environment {tmp_path}"
+        )
+
+    @patch("subprocess.run")
+    def test_skip_reason_cleared_by_the_next_scan(
+        self, mock_run, analyzer, tmp_path, tmp_requirements
+    ):
+        """A skipped venv must not mark a later, real scan as skipped."""
+        mock_run.return_value = _make_completed_process(stdout=SAMPLE_CLEAN_JSON)
+        venv_dir = tmp_path / "venv"
+        venv_dir.mkdir()
+        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        analyzer.analyze_path(str(venv_dir))
+        assert analyzer.last_skip_reason is not None
+        assert analyzer.analyze_path(tmp_requirements) == []
+        assert analyzer.last_skip_reason is None
+
+    def test_venv_site_packages_free_threaded_layout(self, tmp_path):
+        """Free-threaded CPython 3.13 installs into lib/python3.13t while
+        pyvenv.cfg records version = 3.13.0."""
+        site_dir = tmp_path / "lib" / "python3.13t" / "site-packages"
+        site_dir.mkdir(parents=True)
+        (tmp_path / "pyvenv.cfg").write_text("home = /usr/bin\nversion = 3.13.0\n")
+        assert VulnerablePackageAnalyzer._venv_site_packages(tmp_path) == [site_dir]
+
+    def test_venv_site_packages_free_threaded_other_version_excluded(self, tmp_path):
+        """A 3.12 environment does not use a leftover python3.13t directory."""
+        (tmp_path / "lib" / "python3.13t" / "site-packages").mkdir(parents=True)
+        (tmp_path / "pyvenv.cfg").write_text("home = /usr/bin\nversion = 3.12.4\n")
+        assert VulnerablePackageAnalyzer._venv_site_packages(tmp_path) == []
 
     def test_venv_site_packages_pypy_layout(self, tmp_path):
         site_dir = tmp_path / "lib" / "pypy3.10" / "site-packages"

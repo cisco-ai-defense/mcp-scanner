@@ -64,6 +64,10 @@ class VulnerablePackageAnalyzer:
         self.skip_deps = skip_deps
         self.disable_pip = disable_pip
         self.last_scan_summary: Optional[Dict[str, Any]] = None
+        # Why the last scan audited nothing on purpose (e.g. a virtual
+        # environment without site-packages). None when the scan ran, so an
+        # empty findings list is only a clean result when this is None.
+        self.last_skip_reason: Optional[str] = None
 
         self._pip_audit_cmd = self._find_pip_audit()
 
@@ -112,6 +116,7 @@ class VulnerablePackageAnalyzer:
         the scan to only the packages listed in the file (useful for
         fully-resolved or pinned inputs).
         """
+        self.last_skip_reason = None
         if not self.enabled:
             return []
         path = Path(requirements_path)
@@ -148,6 +153,7 @@ class VulnerablePackageAnalyzer:
         ``include-system-site-packages = true`` also gets the base
         interpreter's site-packages.
         """
+        self.last_skip_reason = None
         if not self.enabled:
             return []
 
@@ -168,6 +174,9 @@ class VulnerablePackageAnalyzer:
                         "No site-packages found under virtual environment %s; "
                         "nothing to audit",
                         p,
+                    )
+                    self.last_skip_reason = (
+                        f"no site-packages found under virtual environment {p}"
                     )
                     return []
                 return self._run_and_parse(self._path_args(site_dirs), source=str(p))
@@ -213,15 +222,20 @@ class VulnerablePackageAnalyzer:
         """Site-packages directories under an interpreter prefix.
 
         Covers CPython and PyPy POSIX layouts (``lib``/``lib64`` with
-        ``pythonX.Y`` or ``pypyX.Y``) and the Windows layout
-        (``Lib/site-packages``).
+        ``pythonX.Y`` or ``pypyX.Y``), free-threaded CPython
+        (``pythonX.Yt``, while ``pyvenv.cfg`` still records ``X.Y.Z``) and
+        the Windows layout (``Lib/site-packages``).
         """
         candidates: List[Path] = []
         for lib in ("lib", "lib64"):
-            for impl in ("python", "pypy"):
-                candidates += sorted(
-                    prefix.glob(f"{lib}/{impl}{version}/site-packages")
-                )
+            for impl, suffixes in (("python", ("", "t")), ("pypy", ("",))):
+                # "*" already matches the free-threaded "t" directories.
+                if version == "*":
+                    suffixes = ("",)
+                for suffix in suffixes:
+                    candidates += sorted(
+                        prefix.glob(f"{lib}/{impl}{version}{suffix}/site-packages")
+                    )
         candidates.append(prefix / "Lib" / "site-packages")
         return candidates
 
