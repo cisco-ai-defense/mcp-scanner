@@ -162,6 +162,7 @@ async def test_workspace_folder_in_a_user_profile_config_skips_the_server(
 async def test_user_home_vscode_folder_is_not_a_workspace(tmp_path, monkeypatch):
     """~/.vscode is VS Code's user data folder, so ~ is not a workspace."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     path = _write(
         tmp_path / ".vscode" / "mcp.json",
         {
@@ -251,6 +252,22 @@ def test_explicit_oauth_owns_the_authorization_header():
     )
     assert merged.type == AuthType.OAUTH
     assert merged.custom_headers == {"X-Trace": "1"}
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        Auth(auth_type=AuthType.OAUTH),
+        Auth(auth_type=AuthType.BEARER, bearer_token="cli-token"),
+        Auth(auth_type=AuthType.APIKEY, api_key="k", api_key_header="Authorization"),
+    ],
+    ids=["oauth", "bearer", "apikey"],
+)
+def test_disabled_typed_auth_keeps_config_authorization(auth):
+    """A disabled Auth sends no credential, so the config one still applies."""
+    assert not auth
+    merged = _auth_with_config_headers(auth, {"Authorization": "Bearer config"})
+    assert merged.custom_headers == {"Authorization": "Bearer config"}
 
 
 @pytest.mark.asyncio

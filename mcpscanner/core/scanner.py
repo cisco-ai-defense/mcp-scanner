@@ -118,12 +118,13 @@ def _auth_with_config_headers(
     if auth is None:
         return Auth(custom_headers=dict(headers))
 
+    # A disabled typed auth sends nothing, so it must not block config headers.
     explicit: Dict[str, str] = {}
-    if auth.type == AuthType.BEARER and getattr(auth, "bearer_token", None):
+    if auth.is_bearer() and getattr(auth, "bearer_token", None):
         explicit["Authorization"] = ""
-    if auth.type == AuthType.APIKEY and getattr(auth, "api_key_header", None):
+    if auth.is_apikey() and getattr(auth, "api_key_header", None):
         explicit[auth.api_key_header] = ""
-    if auth.type == AuthType.OAUTH:
+    if auth.is_oauth():
         # The OAuth provider owns Authorization; a config token would be sent
         # first and could stop the OAuth flow from ever running.
         explicit["Authorization"] = ""
