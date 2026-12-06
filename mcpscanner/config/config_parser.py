@@ -81,12 +81,16 @@ def _vscode_workspace_folder(config_path: str) -> Optional[str]:
     """The workspace folder for a ``<workspace>/.vscode/*.json`` file.
 
     User-profile files (``Code/User/mcp.json``, ``settings.json``) belong to
-    no workspace, so ``${workspaceFolder}`` has no value there.
+    no workspace, so ``${workspaceFolder}`` has no value there. Neither does
+    ``~/.vscode``, which is VS Code's user data folder, not a project's.
     """
     parent = os.path.dirname(os.path.abspath(config_path))
-    if os.path.basename(parent) == ".vscode":
-        return os.path.dirname(parent)
-    return None
+    if os.path.basename(parent) != ".vscode":
+        return None
+    workspace = os.path.dirname(parent)
+    if os.path.realpath(workspace) == os.path.realpath(os.path.expanduser("~")):
+        return None
+    return workspace
 
 
 def _resolve_vscode_value(value: Any, config_path: str) -> Any:

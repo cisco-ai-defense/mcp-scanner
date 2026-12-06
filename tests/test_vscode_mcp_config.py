@@ -159,6 +159,27 @@ async def test_workspace_folder_in_a_user_profile_config_skips_the_server(
 
 
 @pytest.mark.asyncio
+async def test_user_home_vscode_folder_is_not_a_workspace(tmp_path, monkeypatch):
+    """~/.vscode is VS Code's user data folder, so ~ is not a workspace."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = _write(
+        tmp_path / ".vscode" / "mcp.json",
+        {
+            "servers": {
+                "needs-workspace": {"command": "${workspaceFolder}/bin/server"},
+                "plain": {"command": "echo"},
+            }
+        },
+    )
+    with patch("mcpscanner.config.config_parser.logger") as log:
+        stdio, _ = await _scan(path)
+    assert [c.args[0].command for c in stdio.call_args_list] == ["echo"]
+    warnings = " ".join(str(c.args[0]) for c in log.warning.call_args_list)
+    assert "Skipping server 'needs-workspace'" in warnings
+    assert stdio.call_args.args[0].cwd is None
+
+
+@pytest.mark.asyncio
 async def test_workspace_stdio_server_defaults_cwd_and_accepts_number_env(
     tmp_path,
 ):
@@ -220,6 +241,16 @@ def test_explicit_auth_wins_over_config_headers():
     custom = Auth(custom_headers={"X-A": "cli"})
     merged = _auth_with_config_headers(custom, {"x-a": "config", "X-B": "b"})
     assert merged.custom_headers == {"X-B": "b", "X-A": "cli"}
+
+
+def test_explicit_oauth_owns_the_authorization_header():
+    """A config token must not be sent ahead of an explicit OAuth flow."""
+    oauth = Auth.oauth(client_id="scanner")
+    merged = _auth_with_config_headers(
+        oauth, {"Authorization": "Bearer config", "X-Trace": "1"}
+    )
+    assert merged.type == AuthType.OAUTH
+    assert merged.custom_headers == {"X-Trace": "1"}
 
 
 @pytest.mark.asyncio

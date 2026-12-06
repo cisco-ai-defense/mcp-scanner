@@ -109,8 +109,8 @@ def _auth_with_config_headers(
 ) -> Optional[Auth]:
     """Add a remote server's configured ``headers`` to the auth used to reach it.
 
-    Headers set by the explicit ``auth`` (bearer token, API key header or
-    custom headers) win over a config header with the same name, compared
+    Headers set by the explicit ``auth`` (bearer token, OAuth, API key header
+    or custom headers) win over a config header with the same name, compared
     case-insensitively. The caller's ``auth`` object is not modified.
     """
     if not headers:
@@ -123,6 +123,10 @@ def _auth_with_config_headers(
         explicit["Authorization"] = ""
     if auth.type == AuthType.APIKEY and getattr(auth, "api_key_header", None):
         explicit[auth.api_key_header] = ""
+    if auth.type == AuthType.OAUTH:
+        # The OAuth provider owns Authorization; a config token would be sent
+        # first and could stop the OAuth flow from ever running.
+        explicit["Authorization"] = ""
     explicit.update(auth.custom_headers or {})
     taken = {name.lower() for name in explicit}
 
