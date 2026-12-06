@@ -2842,6 +2842,29 @@ async def main():
                         "is_safe": False,
                         "findings": {"vulnerable_package_analyzer": analyzer_finding},
                     })
+            elif analyzer.last_skip_reason:
+                # Nothing was audited, so this is not a clean result.
+                results.append({
+                    "package_name": scan_path,
+                    "vulnerability_description": (
+                        f"Vulnerable package scan of {os.path.basename(scan_path)} "
+                        f"skipped: {analyzer.last_skip_reason}"
+                    ),
+                    "status": "skipped",
+                    "is_safe": None,
+                    "findings": {
+                        "vulnerable_package_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": (
+                                f"Not audited: {analyzer.last_skip_reason}"
+                            ),
+                            "threat_names": [],
+                            "total_findings": 0,
+                            "mcp_taxonomies": [],
+                            "status": "skipped",
+                        }
+                    },
+                })
             else:
                 results.append({
                     "package_name": scan_path,
