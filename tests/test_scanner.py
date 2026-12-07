@@ -1600,6 +1600,27 @@ async def test_get_stdio_session_reports_timeout_when_probe_outlives_it(config):
 
 
 @pytest.mark.asyncio
+async def test_get_stdio_session_does_not_retry_initialize_timeout(config):
+    """A -32001 from the legacy initialize() fallback is not a slow start."""
+    import sys
+
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=["-c", "pass"])
+    client_context, session = _stub_stdio_client()
+    negotiate = AsyncMock(side_effect=_mcp_error(-32001, "Initialization timed out"))
+
+    with (
+        patch("mcpscanner.core.scanner.stdio_client", return_value=client_context),
+        patch("mcpscanner.core.scanner.ClientSession", return_value=session),
+        patch.object(scanner, "_negotiate_mcp_session", negotiate),
+    ):
+        with pytest.raises(MCPConnectionError, match="Initialization timed out"):
+            await scanner._get_stdio_session(server, timeout=30)
+
+    assert negotiate.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_get_stdio_session_does_not_retry_other_probe_errors(config):
     import sys
 

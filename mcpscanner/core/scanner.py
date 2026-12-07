@@ -2544,11 +2544,13 @@ class Scanner:
     async def _negotiate_stdio_session(
         self, session: ClientSession, deadline: float
     ) -> Any:
-        """Negotiate a stdio session, retrying a timed-out probe until ``deadline``.
+        """Negotiate a stdio session, retrying a timed-out discover until ``deadline``.
 
         The MCP SDK gives ``server/discover`` its own short timeout. A stdio
         server that is still starting has not read the request yet, so a
-        timed-out probe is sent again while the stdio timeout allows it.
+        discover that timed out on the client side is sent again while the
+        stdio timeout allows it. Other errors, including any from the legacy
+        ``initialize()`` fallback, are raised unchanged.
         """
         loop = asyncio.get_running_loop()
         while True:
@@ -2558,10 +2560,12 @@ class Scanner:
                     timeout=max(deadline - loop.time(), 0),
                 )
             except McpError as e:
+                rpc_error = getattr(e, "error", None)
                 code = getattr(e, "code", None)
                 if code is None:
-                    code = getattr(getattr(e, "error", None), "code", None)
-                if code != REQUEST_TIMEOUT:
+                    code = getattr(rpc_error, "code", None)
+                message = getattr(rpc_error, "message", None) or str(e)
+                if code != REQUEST_TIMEOUT or "server/discover" not in message:
                     raise
                 if loop.time() >= deadline:
                     raise asyncio.TimeoutError() from e
