@@ -985,8 +985,14 @@ async def scan_instructions_endpoint(
         if request.auth:
             if request.auth.auth_type == AuthType.BEARER:
                 auth = Auth.bearer(request.auth.bearer_token)
-            if request.auth.auth_type == AuthType.APIKEY:
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.auth_type == AuthType.APIKEY:
                 auth = Auth.apikey(request.auth.api_key, request.auth.api_key_header)
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.custom_headers:
+                auth = Auth.custom(request.auth.custom_headers)
 
         result = await scanner.scan_remote_server_instructions(
             server_url=request.server_url,
