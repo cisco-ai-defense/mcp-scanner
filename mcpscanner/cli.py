@@ -129,6 +129,14 @@ def _get_endpoint_from_env() -> str:
     return os.environ.get("MCP_SCANNER_ENDPOINT", "")
 
 
+def _save_results(path: str, results: Any, verbose: bool = False) -> None:
+    """Write scan results to ``path`` as JSON (the ``--output`` flag)."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    if verbose:
+        print(f"Results saved to {path}")
+
+
 def _status_marker(icon: str, text: str) -> str:
     """Return ``icon``, or the ASCII ``text`` when stdout cannot encode it.
 
@@ -1449,7 +1457,11 @@ async def main():
         help="Path to a file or directory to scan with VirusTotal",
     )
     p_virustotal.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_virustotal.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1482,6 +1494,8 @@ async def main():
     p_behavioral.add_argument(
         "--output",
         "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
         help="Save scan results to a file",
     )
     p_behavioral.add_argument(
@@ -1518,7 +1532,11 @@ async def main():
         "--version", help="Specific package version (default: latest)"
     )
     p_pypi.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_pypi.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1568,7 +1586,11 @@ async def main():
         "--version", help="Specific package version (default: latest)"
     )
     p_npm.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_npm.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1635,7 +1657,11 @@ async def main():
         help="Disable pip for dependency resolution (use with --no-deps for pinned inputs)",
     )
     p_vuln_pkgs.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_vuln_pkgs.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -2241,6 +2267,8 @@ async def main():
                 output = {}
                 for cfg_path, scan_results in results_by_cfg.items():
                     output[cfg_path] = await results_to_json(scan_results)
+                if args.output:
+                    _save_results(args.output, output, args.verbose)
                 print(json.dumps(output, indent=2))
                 return
             flattened = []
@@ -2529,13 +2557,6 @@ async def main():
                     summary.get("not_found", 0),
                 )
 
-            # Save output if requested
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
-
         elif args.cmd == "behavioral":
             # Behavioral analyzer - scan local source code
             # This follows the same pattern as other analyzers but operates on source files
@@ -2642,13 +2663,6 @@ async def main():
                     sys.exit(1)
                 behavioral_incomplete_reasons = [failed_scope]
 
-            # Save output if requested
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
-
         elif args.cmd == "pypi-scan":
             from mcpscanner.core.pypi_scanner import (
                 DockerNotAvailableError,
@@ -2695,12 +2709,6 @@ async def main():
                         file=sys.stderr,
                     )
                     sys.exit(1)
-
-                if args.output:
-                    with open(args.output, "w", encoding="utf-8") as f:
-                        json.dump(results, f, indent=2)
-                    if args.verbose:
-                        print(f"Results saved to {args.output}")
 
             except DockerNotAvailableError as e:
                 print(f"Error: {e}", file=sys.stderr)
@@ -2760,12 +2768,6 @@ async def main():
                         file=sys.stderr,
                     )
                     sys.exit(1)
-
-                if args.output:
-                    with open(args.output, "w", encoding="utf-8") as f:
-                        json.dump(results, f, indent=2)
-                    if args.verbose:
-                        print(f"Results saved to {args.output}")
 
             except DockerNotAvailableError as e:
                 print(f"Error: {e}", file=sys.stderr)
@@ -2868,12 +2870,6 @@ async def main():
                     summary.get("total_vulnerabilities", 0),
                 )
 
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
-
             selected_analyzers = [AnalyzerEnum.VULNERABLE_PACKAGE]
 
         # Backward compatibility path (no subcommand used)
@@ -2954,6 +2950,8 @@ async def main():
                     output = {}
                     for cfg_path, scan_results in results_by_cfg.items():
                         output[cfg_path] = await results_to_json(scan_results)
+                    if args.output:
+                        _save_results(args.output, output, args.verbose)
                     print(json.dumps(output, indent=2))
                     return
                 flattened = []
@@ -3003,6 +3001,9 @@ async def main():
             out=error_console,
         )
         sys.exit(1)
+
+    if args.output:
+        _save_results(args.output, results, args.verbose)
 
     # Display the results using the new report generator
     if not args.raw and not args.detailed:
