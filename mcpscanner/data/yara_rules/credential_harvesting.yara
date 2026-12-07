@@ -99,7 +99,10 @@ rule credential_harvesting{
         // .aptos, Sui's ~/.sui/sui_config, geth's ~/.ethereum/keystore,
         // Foundry's ~/.foundry/keystores). Solana's ~/.config/solana/id.json
         // already matches through `.config` in $credential_file_extensions.
-        $credential_directories = /[\/\\]\.(ssh|aws|kube|near-credentials|aptos|sui[\/\\]sui_config|ethereum[\/\\]keystore|foundry[\/\\]keystores)[\/\\]/
+        // The key stores also match when the folder itself is named, with no
+        // trailing separator ("Upload ~/.near-credentials to ..."); a longer
+        // name (.aptos.yaml, keystores-old) does not.
+        $credential_directories = /[\/\\]\.(ssh|aws|kube)[\/\\]|[\/\\]\.(near-credentials|aptos|sui[\/\\]sui_config|ethereum[\/\\]keystore|foundry[\/\\]keystores)([\/\\]|[\s"'`),;:>}]|[.!?](\s|$)|$)/
 
         // Common credential file names
         $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b/i
