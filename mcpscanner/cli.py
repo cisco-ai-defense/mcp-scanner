@@ -60,6 +60,7 @@ from mcpscanner.core.analyzers.api_analyzer import ApiAnalyzer
 from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from mcpscanner.core.analyzers.protocol_analyzer import ProtocolAnalyzer
 from mcpscanner.core.analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from mcpscanner.core.analyzers.readiness.readiness_analyzer import ReadinessAnalyzer
 
 logger = get_logger(__name__)
 
@@ -2026,6 +2027,28 @@ async def main():
 
             if AnalyzerEnum.SCHEMA in selected_analyzers:
                 analyzers.append(SchemaReferenceAnalyzer())
+
+            if AnalyzerEnum.READINESS in selected_analyzers:
+                analyzers.append(ReadinessAnalyzer())
+
+            # Say so instead of dropping a requested analyzer without a word:
+            # the report would otherwise look like it had run and found
+            # nothing. META runs after the scan, below.
+            static_supported = {
+                AnalyzerEnum.YARA,
+                AnalyzerEnum.LLM,
+                AnalyzerEnum.API,
+                AnalyzerEnum.SCHEMA,
+                AnalyzerEnum.READINESS,
+                AnalyzerEnum.META,
+            }
+            for analyzer in selected_analyzers:
+                if analyzer not in static_supported:
+                    print(
+                        f"Warning: {analyzer.value} analyzer is not supported by "
+                        "the static subcommand and was not run",
+                        file=sys.stderr,
+                    )
 
             if not analyzers:
                 print(
