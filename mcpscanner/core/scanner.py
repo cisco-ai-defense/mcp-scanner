@@ -44,9 +44,14 @@ except ImportError:  # pragma: no cover - mcp < 2.0
     from mcp.shared.exceptions import McpError  # type: ignore[no-redef]
 
 try:
-    from mcp_types import METHOD_NOT_FOUND, UNSUPPORTED_PROTOCOL_VERSION
+    from mcp_types import (
+        METHOD_NOT_FOUND,
+        REQUEST_TIMEOUT,
+        UNSUPPORTED_PROTOCOL_VERSION,
+    )
 except ImportError:  # pragma: no cover - mcp < 2.0
     METHOD_NOT_FOUND = -32601
+    REQUEST_TIMEOUT = -32001
     UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 
@@ -2536,6 +2541,32 @@ class Scanner:
         finally:
             await self._close_mcp_session(client_context, session)
 
+    async def _negotiate_stdio_session(
+        self, session: ClientSession, deadline: float
+    ) -> Any:
+        """Negotiate a stdio session, retrying a timed-out probe until ``deadline``.
+
+        The MCP SDK gives ``server/discover`` its own short timeout. A stdio
+        server that is still starting has not read the request yet, so a
+        timed-out probe is sent again while the stdio timeout allows it.
+        """
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                return await asyncio.wait_for(
+                    self._negotiate_mcp_session(session, legacy_stdio=True),
+                    timeout=max(deadline - loop.time(), 0),
+                )
+            except McpError as e:
+                code = getattr(e, "code", None)
+                if code is None:
+                    code = getattr(getattr(e, "error", None), "code", None)
+                if code != REQUEST_TIMEOUT:
+                    raise
+                if loop.time() >= deadline:
+                    raise asyncio.TimeoutError() from e
+                logger.debug("stdio server has not answered yet; probing again")
+
     async def _get_stdio_session(
         self, server_config: StdioServer, timeout: int = 30, errlog: Any = None
     ) -> Tuple[Any, Any]:
@@ -2600,7 +2631,11 @@ class Scanner:
             # Pass errlog for stderr redirection (helps avoid JSON corruption from startup messages)
             client_context = stdio_client(server_params, errlog=errlog if errlog else sys.stderr)
 
-            # Use asyncio.wait_for for timeout instead of asyncio.timeout
+            # ``timeout`` covers the whole connect, handshake included: a server
+            # started through uvx or npx may spend most of it installing
+            # dependencies before it reads its first request.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
             try:
                 client_context_opened = await asyncio.wait_for(
                     client_context.__aenter__(), timeout=timeout
@@ -2608,11 +2643,10 @@ class Scanner:
                 read, write = client_context_opened
 
                 session = ClientSession(read, write)
-                await asyncio.wait_for(session.__aenter__(), timeout=10)
                 await asyncio.wait_for(
-                    self._negotiate_mcp_session(session, legacy_stdio=True),
-                    timeout=10,
+                    session.__aenter__(), timeout=max(deadline - loop.time(), 0)
                 )
+                await self._negotiate_stdio_session(session, deadline)
 
             except asyncio.TimeoutError:
                 # Clean up on timeout
