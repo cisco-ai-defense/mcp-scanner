@@ -27,10 +27,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .base import BaseAnalyzer, SecurityFinding
 from .readiness.readiness_analyzer import ReadinessAnalyzer
 from .schema_reference_analyzer import SchemaReferenceAnalyzer
+from .yara_analyzer import YaraAnalyzer
 from ..models import AnalyzerEnum
 from ...utils.logging_config import get_logger
+from ...utils.schema_text import extract_schema_strings
 
 logger = get_logger(__name__)
+
+# Same excerpt length the remote path (``Scanner._scan_schema_strings``) keeps.
+_SCHEMA_EXCERPT_CHARS = 200
 
 
 def _normalize_mime_type(mime: Optional[str]) -> str:
@@ -256,6 +261,84 @@ class StaticAnalyzer:
 
         return all_findings
 
+    async def _scan_schema_text(
+        self,
+        tool_data: Dict[str, Any],
+        context: Dict[str, Any],
+        reported_findings: List[SecurityFinding],
+        analyzers: List[BaseAnalyzer],
+        outcome: Dict[str, Any],
+    ) -> List[SecurityFinding]:
+        """YARA-scan a tool's schema text as written, as the remote path does.
+
+        The parameter pass hands analyzers ``json.dumps`` of the tool, which
+        rewrites a newline in a parameter description as a backslash and
+        ``n``. A rule that expects whitespace between two words then cannot
+        match. ``Scanner._analyze_tool`` also scans every name, title and
+        schema string on its own; this does the same for static files so a
+        tools/list JSON file and a live server give the same YARA result.
+
+        A hit is dropped only when the same rule already matched the same
+        string in its JSON-escaped form, so nothing is reported twice.
+        """
+        yara_analyzers = [a for a in analyzers if isinstance(a, YaraAnalyzer)]
+        if not yara_analyzers:
+            return []
+
+        schema_text = extract_schema_strings(tool_data)
+        findings: List[SecurityFinding] = []
+        for yara_analyzer in yara_analyzers:
+            analyzer_name = self._get_finding_analyzer_name(yara_analyzer)
+            reported_rules = {
+                f.details.get("raw_response", {}).get("rule")
+                for f in reported_findings
+                if f.analyzer == yara_analyzer.name
+            }
+            try:
+                # Identical strings (a long default array of one value) are
+                # scanned once; each distinct string is its own subject so a
+                # rule cannot match across two fields.
+                for text in dict.fromkeys(schema_text.strings):
+                    escaped_rules: Optional[set] = None
+                    for finding in await yara_analyzer.analyze(text, context):
+                        rule = finding.details.get("raw_response", {}).get("rule")
+                        if rule in reported_rules:
+                            if escaped_rules is None:
+                                escaped_rules = {
+                                    f.details.get("raw_response", {}).get("rule")
+                                    for f in await yara_analyzer.analyze(
+                                        json.dumps(text), context
+                                    )
+                                }
+                            if rule in escaped_rules:
+                                continue
+                        finding.details["text_excerpt"] = text[:_SCHEMA_EXCERPT_CHARS]
+                        findings.append(finding)
+            except Exception as e:
+                error_type = type(e).__name__
+                outcome["analyzer_errors"].append(
+                    {
+                        "analyzer": analyzer_name,
+                        "content_type": "parameters",
+                        "message": f"{error_type} during analysis",
+                    }
+                )
+                logger.error(
+                    "%s analysis failed on parameters: %s", analyzer_name, error_type
+                )
+                continue
+
+            if schema_text.truncated:
+                # Never let a clipped walk look like a complete clean scan.
+                outcome["analyzer_errors"].append(
+                    {
+                        "analyzer": analyzer_name,
+                        "content_type": "parameters",
+                        "message": "CoverageLimitExceeded during analysis",
+                    }
+                )
+        return findings
+
     @staticmethod
     def _scan_outcome(
         findings: List[SecurityFinding], outcome: Dict[str, Any]
@@ -362,6 +445,19 @@ class StaticAnalyzer:
                     outcome=outcome,
                 )
                 all_findings.extend(params_findings)
+                all_findings.extend(
+                    await self._scan_schema_text(
+                        tool_data,
+                        params_context,
+                        params_findings,
+                        (
+                            self.analyzers
+                            if params_analyzers is None
+                            else params_analyzers
+                        ),
+                        outcome,
+                    )
+                )
 
             # Readiness checks the whole definition (description, schema,
             # annotations) in one go, so it runs once per tool rather than on
