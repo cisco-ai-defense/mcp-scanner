@@ -354,10 +354,10 @@ mcp-scanner --analyzers yara --format summary \
   stdio --stdio-command uvx \
   --stdio-arg=--from --stdio-arg=mcp-server-fetch --stdio-arg=mcp-server-fetch
 
-# Or list-form (ensure it doesn't conflict with later flags)
+# Or one comma-separated value (use "=" so the leading "--from" is not read as a flag)
 mcp-scanner --analyzers yara --detailed \
   stdio --stdio-command uvx \
-  --stdio-args --from mcp-server-fetch mcp-server-fetch
+  --stdio-args=--from,mcp-server-fetch,mcp-server-fetch
 
 # Scan only a specific tool on the stdio server
 mcp-scanner --analyzers yara --format summary \

@@ -324,25 +324,20 @@ results = await static.scan_tools_file("tools.json")
 - ❌ Requires manual generation of JSON snapshots
 - ❌ May miss context-dependent vulnerabilities
 
-## Next Steps
+## Command Line
 
-To fully integrate this feature:
+The `mcp-scanner static` subcommand runs the same scan without writing Python:
 
-1. ✅ **Code written** - StaticAnalyzer class complete
-2. ✅ **Tests passing** - 19/19 tests green
-3. ✅ **Examples working** - Full demo script functional
-4. ⏳ **Export to `__init__.py`** - Make publicly available
-5. ⏳ **CLI integration** - Add `--static` flags to CLI
-6. ⏳ **Documentation** - Add to main docs
-7. ⏳ **GitHub issue** - Create feature request (as discussed earlier)
+```bash
+# YARA only, no API keys needed
+mcp-scanner --analyzers yara static --tools tools-list.json
 
-## Related Issue
+# Tools, prompts and resources in one run
+mcp-scanner --analyzers yara --format detailed \
+  static --tools tools-list.json --prompts prompts-list.json --resources resources-list.json
+```
 
-This implementation addresses the use case described in the GitHub issue you wanted to create:
-- **Static/Offline scanning mode**
-- **CI/CD pipeline integration**
-- **No live server or credentials required**
-- **Reproducible security scanning**
+See [Scan Static/Offline Files](../README.md#scan-staticoffline-files-cicd-mode) in the README for more options.
 
 ## Support
 
