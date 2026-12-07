@@ -491,7 +491,9 @@ mcp-scanner --severity-filter high remote --server-url http://127.0.0.1:8001/sse
 # Show only YARA analyzer results
 mcp-scanner --analyzer-filter yara_analyzer remote --server-url http://127.0.0.1:8001/sse
 
-# Available analyzers: api_analyzer, yara_analyzer, llm_analyzer, virustotal_analyzer, vulnerable_package_analyzer
+# Available analyzers: api_analyzer, yara_analyzer, llm_analyzer, behavioral_analyzer,
+# virustotal_analyzer, readiness_analyzer, prompt_defense_analyzer,
+# vulnerable_package_analyzer, schema_analyzer
 ```
 
 ### Additional Options
