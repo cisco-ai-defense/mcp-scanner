@@ -1430,6 +1430,13 @@ async def main():
         "--bearer-token",
         help="Bearer token for authentication",
     )
+    p_instructions.add_argument(
+        "--header",
+        action="append",
+        dest="custom_headers",
+        metavar="NAME:VALUE",
+        help="Custom HTTP header in format 'Name: Value'. Can be specified multiple times.",
+    )
 
     p_protocol = subparsers.add_parser(
         "protocol", help="Run read-only HTTP protocol checks on an MCP server"
@@ -2404,7 +2411,10 @@ async def main():
         elif args.cmd == "instructions":
             cfg = _build_config(selected_analyzers)
             scanner = Scanner(cfg, rules_dir=args.rules_path)
-            auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
+            custom_headers = _parse_custom_headers(
+                getattr(args, "custom_headers", None)
+            )
+            auth = _create_auth_with_headers(args.bearer_token, custom_headers)
 
             # Scan server instructions
             result = await scanner.scan_remote_server_instructions(
