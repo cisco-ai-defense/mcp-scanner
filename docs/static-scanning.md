@@ -337,6 +337,12 @@ mcp-scanner --analyzers yara --format detailed \
   static --tools tools-list.json --prompts prompts-list.json --resources resources-list.json
 ```
 
+By default the command scans only `text/plain` and `text/html` resources. Pass `--mime-types` to include other types:
+
+```bash
+mcp-scanner --analyzers yara static --resources resources-list.json --mime-types text/plain,text/html,application/json
+```
+
 See [Scan Static/Offline Files](../README.md#scan-staticoffline-files-cicd-mode) in the README for more options.
 
 ## Support
