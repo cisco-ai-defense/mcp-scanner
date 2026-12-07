@@ -134,7 +134,8 @@ def _save_results(path: str, results: Any, verbose: bool = False) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     if verbose:
-        print(f"Results saved to {path}")
+        # stderr, so --raw output on stdout stays valid JSON.
+        print(f"Results saved to {path}", file=sys.stderr)
 
 
 def _status_marker(icon: str, text: str) -> str:
@@ -2993,6 +2994,9 @@ async def main():
                     )
                     results = await results_to_json(results_raw)
 
+        if args.output:
+            _save_results(args.output, results, args.verbose)
+
     except Exception as e:
         _display_scan_error(
             e,
@@ -3001,9 +3005,6 @@ async def main():
             out=error_console,
         )
         sys.exit(1)
-
-    if args.output:
-        _save_results(args.output, results, args.verbose)
 
     # Display the results using the new report generator
     if not args.raw and not args.detailed:

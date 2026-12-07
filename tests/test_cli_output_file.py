@@ -166,3 +166,30 @@ async def test_vulnerable_package_keeps_output_flag(tmp_path, argv_template):
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["is_safe"] for r in saved] == [True]
     assert saved[0]["package_name"] == str(reqs)
+
+
+@pytest.mark.asyncio
+async def test_verbose_save_message_keeps_raw_stdout_json(tmp_path, tools_file, capsys):
+    out = tmp_path / "results.json"
+
+    await _run(
+        ["--analyzers", "yara", "--raw", "--verbose", "-o", str(out)]
+        + ["static", "--tools", tools_file]
+    )
+    captured = capsys.readouterr()
+
+    assert json.loads(captured.out) == json.loads(out.read_text(encoding="utf-8"))
+    assert f"Results saved to {out}" in captured.err
+
+
+@pytest.mark.asyncio
+async def test_unwritable_output_path_is_a_scan_error(tmp_path, tools_file):
+    out = tmp_path / "missing-dir" / "results.json"
+
+    with pytest.raises(SystemExit) as excinfo:
+        await _run(
+            ["--analyzers", "yara", "-o", str(out), "static", "--tools", tools_file]
+        )
+
+    assert excinfo.value.code == 1
+    assert not out.exists()
