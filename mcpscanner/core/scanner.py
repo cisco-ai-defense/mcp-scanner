@@ -2834,6 +2834,33 @@ class Scanner:
         finally:
             await self._close_mcp_session(client_context, session)
 
+    @staticmethod
+    def _config_server_failure_result(
+        server_name: str, config_path: str, error: BaseException
+    ) -> ToolScanResult:
+        """Report a config server that could not be scanned.
+
+        Without this the server is left out of the results, and a config whose
+        servers all fail to start comes back as an empty, clean scan.
+        """
+        return ToolScanResult(
+            tool_name="(tools/list)",
+            tool_description="",
+            status="failed",
+            analyzers=[],
+            findings=[],
+            server_source=config_path,
+            server_name=server_name,
+            analyzer_errors=[
+                {
+                    "analyzer": "MCP",
+                    "content_type": "server connection",
+                    # The error text can carry URLs, headers or env values.
+                    "message": f"{type(error).__name__} while connecting to the server",
+                }
+            ],
+        )
+
     async def scan_well_known_mcp_configs(
         self,
         analyzers: Optional[List[AnalyzerEnum]] = None,
@@ -2852,6 +2879,7 @@ class Scanner:
 
         Returns:
             Dict[str, List[ToolScanResult]]: Dictionary mapping config file paths to scan results.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -2904,6 +2932,11 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     elif isinstance(server_config, RemoteServer):
@@ -2925,6 +2958,11 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     else:
@@ -2935,6 +2973,9 @@ class Scanner:
                 except Exception as e:
                     logger.error(
                         f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                    )
+                    config_results.append(
+                        self._config_server_failure_result(server_name, config_path, e)
                     )
                     logger.debug(f"Continuing with remaining servers...")
                     continue
@@ -2963,6 +3004,7 @@ class Scanner:
 
         Returns:
             List[ToolScanResult]: The results of scanning all servers in the config file.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -3014,6 +3056,11 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 elif isinstance(server_config, RemoteServer):
@@ -3035,6 +3082,11 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 else:
@@ -3045,6 +3097,9 @@ class Scanner:
             except Exception as e:
                 logger.error(
                     f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                )
+                all_results.append(
+                    self._config_server_failure_result(server_name, config_path, e)
                 )
                 logger.debug(f"Continuing with remaining servers...")
                 continue
