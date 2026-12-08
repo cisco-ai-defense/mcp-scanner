@@ -1212,3 +1212,72 @@ class TestStderrFileStdioSubcommand:
         )
 
         assert errlog is None
+
+
+class TestStaticSubcommandAnalyzerCoverage:
+    """static runs readiness and does not drop other analyzers silently."""
+
+    @pytest.fixture
+    def tools_json_file(self, tmp_path):
+        file_path = tmp_path / "tools.json"
+        file_path.write_text(
+            json.dumps(
+                {
+                    "tools": [
+                        {
+                            "name": "do_it",
+                            "description": "",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"x": {"type": "string"}},
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+        return str(file_path)
+
+    @staticmethod
+    def _raw_results(out: str) -> List[Dict[str, Any]]:
+        return json.loads(out[out.index("{") :])["scan_results"]
+
+    @pytest.mark.asyncio
+    async def test_readiness_runs_on_static_tools(self, tools_json_file, capsys):
+        from mcpscanner.cli import main
+
+        test_args = [
+            "mcp-scanner",
+            "--analyzers",
+            "yara,readiness",
+            "--format",
+            "raw",
+            "static",
+            "--tools",
+            tools_json_file,
+        ]
+        with patch("sys.argv", test_args):
+            await main()
+
+        [row] = self._raw_results(capsys.readouterr().out)
+        assert "readiness_analyzer" in row["findings"]
+        assert row["findings"]["readiness_analyzer"]["total_findings"] > 0
+
+    @pytest.mark.asyncio
+    async def test_unsupported_analyzer_is_reported(self, tools_json_file, capsys):
+        from mcpscanner.cli import main
+
+        test_args = [
+            "mcp-scanner",
+            "--analyzers",
+            "yara,prompt_defense",
+            "static",
+            "--tools",
+            tools_json_file,
+        ]
+        with patch("sys.argv", test_args):
+            await main()
+
+        err = capsys.readouterr().err
+        assert "prompt_defense analyzer is not supported by the static" in err
+        assert "yara analyzer is not supported" not in err
