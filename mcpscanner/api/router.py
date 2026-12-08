@@ -469,6 +469,8 @@ async def scan_tool_endpoint(
         logger.debug(f"Tool scan completed successfully for {request.tool_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in tool scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -564,6 +566,8 @@ async def scan_all_tools_endpoint(
 
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in full server scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -645,6 +649,8 @@ async def scan_prompt_endpoint(
         logger.debug(f"Prompt scan completed successfully for {request.prompt_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -737,6 +743,8 @@ async def scan_all_prompts_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -823,6 +831,8 @@ async def scan_resource_endpoint(
         logger.debug(f"Resource scan completed successfully for {request.resource_uri}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -942,6 +952,8 @@ async def scan_all_resources_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -1017,6 +1029,8 @@ async def scan_instructions_endpoint(
         logger.debug(f"Instructions scan completed successfully")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in instructions scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
