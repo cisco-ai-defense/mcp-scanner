@@ -45,6 +45,9 @@ def _normalize_mime_type(mime: Optional[str]) -> str:
     return mime.split(";", 1)[0].strip().lower()
 
 
+_HTML_TEXT_ATTRS = ("alt", "title", "content", "aria-label", "placeholder", "value")
+
+
 def _extract_html_text_if_needed(content: str, mime_type: Optional[str]) -> str:
     """Strip HTML tags from a resource body when ``mime_type`` is ``text/html``.
 
@@ -76,8 +79,25 @@ def _extract_html_text_if_needed(content: str, mime_type: Optional[str]) -> str:
         )
         return content
     try:
+        from bs4 import Comment
+
         soup = BeautifulSoup(content, "html.parser")
-        return soup.get_text(separator="\n", strip=True)
+        # get_text() drops comments and attribute values, which a browser,
+        # an MCP client or an LLM reading the raw resource can still see.
+        hidden = [
+            str(c).strip()
+            for c in soup.find_all(string=lambda t: isinstance(t, Comment))
+        ]
+        for tag in soup.find_all(True):
+            for attr in _HTML_TEXT_ATTRS:
+                value = tag.get(attr)
+                if isinstance(value, str) and value.strip():
+                    hidden.append(value.strip())
+        return "\n".join(
+            part
+            for part in [soup.get_text(separator="\n", strip=True), *hidden]
+            if part
+        )
     except (ValueError, TypeError) as e:
         logger.warning(
             "Static-path HTML extraction failed (%s); using raw content. "
