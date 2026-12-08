@@ -1809,6 +1809,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() rewrites newlines and non-ASCII characters in an
+                # argument description as escape sequences, so scan each argument
+                # string as written too (see the matching pass in _analyze_tool).
+                argument_strings = [
+                    value
+                    for source in [prompt_data, *(prompt_data.get("arguments") or [])]
+                    for key in ("name", "title", "description")
+                    if isinstance(value := source.get(key), str) and value.strip()
+                ]
+                all_findings.extend(
+                    await self._scan_schema_strings(
+                        argument_strings,
+                        yara_params_context,
+                        {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in yara_params_findings
+                        },
+                    )
+                )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "arguments", e
