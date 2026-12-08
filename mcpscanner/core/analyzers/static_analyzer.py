@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .base import BaseAnalyzer, SecurityFinding
+from .readiness.readiness_analyzer import ReadinessAnalyzer
 from .schema_reference_analyzer import SchemaReferenceAnalyzer
 from ..models import AnalyzerEnum
 from ...utils.logging_config import get_logger
@@ -174,6 +175,18 @@ class StaticAnalyzer:
         }
         return name_map.get(analyzer.name, analyzer.name)
 
+    def _content_analyzers(self) -> List[BaseAnalyzer]:
+        """Analyzers that read a piece of text (description, parameters, ...).
+
+        The readiness analyzer checks a whole tool definition instead, so it
+        is run once per tool by ``scan_tools_file`` and not on each piece.
+        """
+        return [a for a in self.analyzers if not isinstance(a, ReadinessAnalyzer)]
+
+    def _tool_definition_analyzers(self) -> List[BaseAnalyzer]:
+        """Analyzers that check a complete tool definition (readiness)."""
+        return [a for a in self.analyzers if isinstance(a, ReadinessAnalyzer)]
+
     async def _analyze_content(
         self,
         content: str,
@@ -194,7 +207,7 @@ class StaticAnalyzer:
         """
         all_findings = []
 
-        for analyzer in self.analyzers if analyzers is None else analyzers:
+        for analyzer in self._content_analyzers() if analyzers is None else analyzers:
             analyzer_name = self._get_finding_analyzer_name(analyzer)
             try:
                 findings = await analyzer.analyze(content, context)
@@ -329,6 +342,25 @@ class StaticAnalyzer:
                     outcome=outcome,
                 )
                 all_findings.extend(params_findings)
+
+            # Readiness checks the whole definition (description, schema,
+            # annotations) in one go, so it runs once per tool rather than on
+            # each piece of text above.
+            definition_analyzers = self._tool_definition_analyzers()
+            if definition_analyzers:
+                definition_context = {
+                    "tool_name": tool_name,
+                    "content_type": "tool_definition",
+                    "tool_definition": tool_data,
+                }
+                all_findings.extend(
+                    await self._analyze_content(
+                        json.dumps(tool_data),
+                        definition_context,
+                        analyzers=definition_analyzers,
+                        outcome=outcome,
+                    )
+                )
 
             result = {
                 "tool_name": tool_name,
