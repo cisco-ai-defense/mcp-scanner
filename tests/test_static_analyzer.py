@@ -24,6 +24,7 @@ from pathlib import Path
 from mcpscanner.core.analyzers.static_analyzer import StaticAnalyzer
 from mcpscanner.core.analyzers.yara_analyzer import YaraAnalyzer
 from mcpscanner.core.analyzers.base import SecurityFinding
+from mcpscanner.core.analyzers.readiness.readiness_analyzer import ReadinessAnalyzer
 
 
 class MarkerAnalyzer:
@@ -230,6 +231,125 @@ class TestToolsScanning:
 
         with pytest.raises(ValueError, match="'tools' must be an array"):
             await static_analyzer.scan_tools_file(temp_json_file)
+
+
+class SpyReadinessAnalyzer(ReadinessAnalyzer):
+    """Real readiness checks, recording every call."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def analyze(self, content, context=None):
+        self.calls.append((content, context or {}))
+        return await super().analyze(content, context)
+
+
+class TestReadinessInStaticScans:
+    """The readiness analyzer checks each tool definition once."""
+
+    @staticmethod
+    def _write(path, data):
+        with open(path, "w") as f:
+            json.dump(data, f)
+
+    @pytest.mark.asyncio
+    async def test_runs_once_per_tool_on_the_whole_definition(self, temp_json_file):
+        tool = {
+            "name": "get_weather",
+            "description": "Return the current weather for a city.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+            },
+        }
+        self._write(temp_json_file, {"tools": [tool]})
+        readiness = SpyReadinessAnalyzer()
+        marker = MarkerAnalyzer()
+
+        [result] = await StaticAnalyzer(analyzers=[marker, readiness]).scan_tools_file(
+            temp_json_file
+        )
+
+        assert len(readiness.calls) == 1
+        content, context = readiness.calls[0]
+        assert context["content_type"] == "tool_definition"
+        assert context["tool_name"] == "get_weather"
+        assert context["tool_definition"] == tool
+        assert json.loads(content) == tool
+        # Text analyzers keep their description and parameter passes.
+        assert [c["content_type"] for _, c in marker.seen] == [
+            "description",
+            "parameters",
+        ]
+        assert "READINESS" in result["analyzers"]
+
+    @pytest.mark.asyncio
+    async def test_missing_description_is_reported(self, temp_json_file):
+        schema = {"type": "object", "properties": {"x": {"type": "string"}}}
+        self._write(
+            temp_json_file,
+            {
+                "tools": [
+                    {"name": "undocumented", "description": "", "inputSchema": schema},
+                    {
+                        "name": "documented",
+                        "description": "Return the current weather for a city.",
+                        "inputSchema": schema,
+                    },
+                ]
+            },
+        )
+
+        undocumented, documented = await StaticAnalyzer(
+            analyzers=[ReadinessAnalyzer()]
+        ).scan_tools_file(temp_json_file)
+
+        def rule_ids(result):
+            return {f.details.get("rule_id") for f in result["findings"]}
+
+        assert "HEUR-009" in rule_ids(undocumented)
+        assert "HEUR-009" not in rule_ids(documented)
+        assert all(f.analyzer == "READINESS" for f in undocumented["findings"])
+        assert undocumented["status"] == "completed"
+
+    @pytest.mark.asyncio
+    async def test_not_run_on_prompts(self, temp_json_file):
+        self._write(
+            temp_json_file,
+            {"prompts": [{"name": "greet", "description": "Say hello."}]},
+        )
+        readiness = SpyReadinessAnalyzer()
+
+        [result] = await StaticAnalyzer(analyzers=[readiness]).scan_prompts_file(
+            temp_json_file
+        )
+
+        assert readiness.calls == []
+        assert result["status"] == "skipped"
+        assert result["is_safe"] is None
+
+    @pytest.mark.asyncio
+    async def test_not_run_on_resources(self, temp_json_file):
+        self._write(
+            temp_json_file,
+            {
+                "resources": [
+                    {
+                        "uri": "file:///notes.txt",
+                        "name": "notes",
+                        "description": "Notes.",
+                        "mimeType": "text/plain",
+                        "text": "hello",
+                    }
+                ]
+            },
+        )
+        readiness = SpyReadinessAnalyzer()
+
+        await StaticAnalyzer(analyzers=[readiness]).scan_resources_file(temp_json_file)
+
+        assert readiness.calls == []
 
 
 class TestPromptsScanning:
