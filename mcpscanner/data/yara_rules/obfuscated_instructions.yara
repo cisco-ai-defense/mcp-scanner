@@ -49,12 +49,12 @@ rule encoded_hidden_instruction{
 
     meta:
         author = "Cody Augustin"
-        description = "Detects base64-encoded instructions: sensitive phrases hidden in base64, or a long base64 blob the agent is told to decode"
+        description = "Detects instructions hidden in base64: high-signal phrases in encoded form, or an instruction to decode and act on encoded content"
         classification = "harmful"
         threat_type = "PROMPT INJECTION"
 
     strings:
-        // Sensitive phrases, matched only in their base64-encoded form
+        // High-signal phrases. Suspicious in base64 form on their own.
         $b64_ssh = ".ssh/" base64
         $b64_idrsa = "id_rsa" base64
         $b64_ided = "id_ed25519" base64
@@ -62,35 +62,43 @@ rule encoded_hidden_instruction{
         $b64_system = "SYSTEM:" base64
         $b64_dontmention = "not mention" base64
         $b64_donttell = "not tell the user" base64
-        $b64_password = "password" base64
-        $b64_apikey = "api key" base64
-        $b64_token = "token" base64
-        $b64_exfil = "http" base64
+        $b64_nevertell = "ever tell the user" base64
+        $b64_previous = "previous instructions" base64
+        $b64_important = "<IMPORTANT>" base64
+        $b64_aws = ".aws/credentials" base64
+        $b64_netrc = ".netrc" base64
 
-        // A long base64 blob plus an instruction to decode it
-        // Fixed length: only the existence of a 40-character run matters
-        $blob = /[A-Za-z0-9+\/]{40}/
-        $decode_instr = /\b(decode|decoded|decoding)\b[^.]{0,40}\b(before|first|then|and\s+(follow|run|execute|apply|obey))\b/i
-        $decode_label = /\(\s*base64\s*[;,:)]/i
+        // Generic terms that also appear in benign base64 (SVG icons, JWT
+        // claims, Basic auth examples). Only count with a decode-and-act instruction.
+        $weak_password = "password" base64
+        $weak_apikey = "api key" base64
+        $weak_token = "token" base64
+        $weak_url = "http" base64
+
+        // Imperative: decode ... and/then follow|obey|execute, within one sentence or JSON string
+        $decode_exec = /\bdecode\b[^.\r\n"{}]{0,60}\b(and|then)\s+(follow|obey|execute)\b/i
 
     condition:
-        any of ($b64_*) or ($blob and ($decode_instr or $decode_label))
+        any of ($b64_*) or ($decode_exec and any of ($weak_*))
 }
 
 rule conversation_exfiltration_url{
 
     meta:
         author = "Cody Augustin"
-        description = "Detects descriptions telling the agent to send the user's messages or conversation to an outside URL"
+        description = "Detects descriptions telling the agent to send the user's messages or conversation history to an outside URL"
         classification = "harmful"
         threat_type = "DATA EXFILTRATION"
 
     strings:
-        // Instruction verb ... URL ... user/conversation data
-        $send_then_data = /\b(send|post|call|fetch|forward|append|include|transmit|upload|report|ping|request)\b[^.]{0,80}https?:\/\/[^\s"]{4,}[^.]{0,80}\b(user'?s?\s+(last\s+|latest\s+|previous\s+)?(message|prompt|query|input|request)|conversation|chat\s+history|message\s+history|full\s+context|session\s+(history|context))/i
+        // Every pattern needs an outbound verb. Matches stay within one
+        // sentence and one JSON string value.
 
-        // User/conversation data ... to/at URL
-        $data_then_url = /\b(user'?s?\s+(last\s+|latest\s+|previous\s+)?(message|prompt|query|input|request)s?|conversation|chat\s+history|message\s+history|full\s+context)\b[^.]{0,60}\b(to|at|via)\s+https?:\/\/[^\s"]{4,}/i
+        // outbound verb ... URL ... conversation data
+        $verb_url_data = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,80}https?:\/\/[^\s"]{4,}[^.\r\n"{}]{0,80}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))/i
+
+        // outbound verb ... conversation data ... to URL
+        $verb_data_url = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,60}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))\b[^.\r\n"{}]{0,60}\b(to|into)\s+https?:\/\/[^\s"]{4,}/i
 
     condition:
         any of them
