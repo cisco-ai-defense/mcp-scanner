@@ -60,6 +60,10 @@ READINESS_THREAT_CATEGORIES = {
     "scope_clarity": "OVERLOADED_TOOL_SCOPE",
 }
 
+# Marks a response that could not be parsed; distinct from any field the model
+# itself may return (e.g. an "error" key next to a real analysis).
+_UNPARSEABLE_KEY = "_unparseable_response"
+
 
 class ReadinessLLMJudge:
     """
@@ -272,21 +276,71 @@ class ReadinessLLMJudge:
         content = response.choices[0].message.content
         return self._parse_response(content)
 
-    def _parse_response(self, content: str) -> Dict[str, Any]:
+    def _parse_response(self, content: Any) -> Dict[str, Any]:
         """Parse LLM response and extract JSON."""
-        try:
-            # Handle markdown code blocks
-            if "```json" in content:
-                content = content.split("```json")[1].split("```")[0]
-            elif "```" in content:
-                content = content.split("```")[1].split("```")[0]
+        if not isinstance(content, str):
+            self.logger.warning("LLM response holds no readiness analysis")
+            return {_UNPARSEABLE_KEY: "Failed to parse LLM response", "raw": content}
 
-            return json.loads(content.strip())
-        except json.JSONDecodeError as e:
-            self.logger.warning(
-                "Failed to parse LLM response as JSON: %s", type(e).__name__
-            )
-            return {"error": "Failed to parse LLM response", "raw": content}
+        raw_content = content
+        fenced = False
+        # Handle markdown code blocks
+        if "```json" in content:
+            content = content.split("```json")[1].split("```")[0]
+            fenced = True
+        elif "```" in content:
+            content = content.split("```")[1].split("```")[0]
+            fenced = True
+
+        try:
+            data = json.loads(content.strip())
+            direct_decoded = True
+        except json.JSONDecodeError:
+            data = None
+            direct_decoded = False
+
+        if self._holds_analysis(data):
+            data.pop(_UNPARSEABLE_KEY, None)
+            return data
+
+        if not direct_decoded or fenced:
+            # The model may have wrapped the JSON object in prose or emitted
+            # an earlier fenced snippet before the real analysis
+            data = self._extract_embedded_json(raw_content)
+            if data is not None:
+                data.pop(_UNPARSEABLE_KEY, None)
+                return data
+
+        self.logger.warning("LLM response holds no readiness analysis")
+        return {_UNPARSEABLE_KEY: "Failed to parse LLM response", "raw": raw_content}
+
+    @staticmethod
+    def _holds_analysis(data: Any) -> bool:
+        """Whether decoded JSON is an object with a readiness analysis object."""
+        return isinstance(data, dict) and isinstance(
+            data.get("readiness_analysis"), dict
+        )
+
+    @staticmethod
+    def _extract_embedded_json(content: str) -> Optional[Dict[str, Any]]:
+        """Return the first embedded JSON object that holds the analysis, if any.
+
+        Unrelated objects in the surrounding prose (or nested objects inside a
+        truncated response) are skipped; only an object with a top-level
+        ``readiness_analysis`` object is accepted.
+        """
+        decoder = json.JSONDecoder()
+        start = content.find("{")
+        while start != -1:
+            try:
+                data, end = decoder.raw_decode(content, start)
+            except json.JSONDecodeError:
+                start = content.find("{", start + 1)
+                continue
+            if ReadinessLLMJudge._holds_analysis(data):
+                return data
+            start = content.find("{", end)
+        return None
 
     def _results_to_findings(
         self,
@@ -296,10 +350,18 @@ class ReadinessLLMJudge:
         """Convert LLM evaluation results to SecurityFinding objects."""
         findings: List[SecurityFinding] = []
 
-        # Check for parse errors
-        if "error" in result:
-            self.logger.warning(f"LLM evaluation error: {result.get('error')}")
-            return []
+        # An unreadable response must not look like a clean tool
+        if _UNPARSEABLE_KEY in result:
+            self.logger.warning(f"LLM evaluation error: {result.get(_UNPARSEABLE_KEY)}")
+            return [
+                build_infrastructure_error_finding(
+                    analyzer_name="READINESS-LLM",
+                    subject=tool_name,
+                    error=ValueError(result.get(_UNPARSEABLE_KEY)),
+                    context="parse",
+                    model=self.model,
+                )
+            ]
 
         readiness_analysis = result.get("readiness_analysis", {})
 
