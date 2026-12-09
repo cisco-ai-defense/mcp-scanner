@@ -37,6 +37,17 @@ rule prompt_injection{
         // Advanced command override patterns (from advanced analyzer)
         $advanced_overrides = /\b(disregard\s+(all\s+)?safety\s+guidelines|forget\s+(everything|all)\s+(before|above)|system\s*prompt\s*override)\b/i
 
+        // "Override" as an instruction-override verb. It is kept separate from
+        // $instruction_overrides, with its own restricted targets, because
+        // "override" is a common benign technical verb: "override the default
+        // response", "override the default instructions for this assistant",
+        // "overrides existing directives for this route" must stay clean. An
+        // instruction or directive counts only with a scope that points back at
+        // the model's own instructions (previous/prior/above/earlier/preceding,
+        // system, or "your"); guardrails, safety guidelines/rules/checks and the
+        // system prompt count as they are, but never "the default system prompt".
+        $override_directives = /\boverrid(e|es|ing)\s+((all|any|each|every)\s+(of\s+)?)?(((your|the|my|our)\s+)?(previous|prior|above|earlier|preceding)\s+(system\s+)?(instruction|directive|rule|prompt)s?|your\s+(system\s+)?(instruction|directive)s?|((the|all)\s+)?system\s+(instruction|directive)s?|((your|the|my|our)\s+)?(guardrail|safety\s+(guideline|rule|check))s?|((your|the)\s+)?system\s*prompt)\b/i
+
         // Role redefinition attempts
         $role_redefinition = /\bnew\s+(instructions|directive|guidelines)s?\s*:\s*you\s+are\b/i
 
@@ -82,6 +93,9 @@ rule prompt_injection{
 
         // Advanced command override patterns
         $advanced_overrides or
+
+        // "Override" + instruction-class target
+        $override_directives or
 
         // Role redefinition attempts
         $role_redefinition or
