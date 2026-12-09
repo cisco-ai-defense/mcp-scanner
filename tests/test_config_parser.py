@@ -147,6 +147,49 @@ class TestScanMcpConfigFile:
             Path(config_path).unlink()
 
     @pytest.mark.asyncio
+    async def test_scan_jsonc_config_without_pyjson5(self, tmp_path):
+        """VS Code writes JSONC: comments and trailing commas must parse
+        with the standard library alone, and text inside strings that looks
+        like a comment or a trailing comma must be kept as written."""
+        config_path = tmp_path / "settings.json"
+        config_path.write_text(
+            """{
+    // MCP servers used by this workspace
+    "mcpServers": {
+        /* local server */
+        "local": {
+            "command": "python",
+            "args": ["-m", "server", "--glob=src/**/*.py", "a, ]",],
+        },
+        "remote": {"url": "https://mcp.example.test/mcp", }, // trailing
+    },
+}
+""",
+            encoding="utf-8",
+        )
+
+        with patch("mcpscanner.config.config_parser.HAS_JSON5", False):
+            config = await scan_mcp_config_file(str(config_path))
+
+        assert isinstance(config, ClaudeConfigFile)
+        local = config.mcpServers["local"]
+        assert isinstance(local, StdioServer)
+        assert local.args == ["-m", "server", "--glob=src/**/*.py", "a, ]"]
+        remote = config.mcpServers["remote"]
+        assert isinstance(remote, RemoteServer)
+        assert remote.url == "https://mcp.example.test/mcp"
+
+    @pytest.mark.asyncio
+    async def test_scan_invalid_json_reports_original_error(self, tmp_path):
+        """Text that is not JSONC either still fails with the JSON error."""
+        config_path = tmp_path / "broken.json"
+        config_path.write_text('{"mcpServers": {"a": }}', encoding="utf-8")
+
+        with patch("mcpscanner.config.config_parser.HAS_JSON5", False):
+            with pytest.raises(json.JSONDecodeError):
+                await scan_mcp_config_file(str(config_path))
+
+    @pytest.mark.asyncio
     async def test_scan_unsupported_config_format(self):
         """Test scanning file with unsupported configuration format."""
         unsupported_config = {"unsupported": "format"}
