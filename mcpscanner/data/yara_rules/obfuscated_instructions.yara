@@ -15,14 +15,14 @@ rule unicode_tag_smuggling{
 
     strings:
         // UTF-8 encoding of the Unicode tag block: F3 A0 80 80 - F3 A0 81 BF
-        $tag_char = { F3 A0 (80 | 81) ?? }
+        // Eight consecutive tag characters. Emoji flag sequences use at most
+        // five or six in a row, so several flags in one description stay clean.
+        $tag_run = /(\xF3\xA0[\x80\x81][\x80-\xBF]){8}/
         // Same characters as JSON escapes (parameter schemas are scanned as JSON)
-        $tag_escaped = /\\udb40\\udc[0-7][0-9a-f]/ nocase
+        $tag_run_escaped = /(\\udb40\\udc[0-7][0-9a-f]){8}/ nocase
 
     condition:
-        // A single tag character can appear in emoji flag sequences; a run
-        // long enough to spell words cannot.
-        #tag_char >= 8 or #tag_escaped >= 8
+        any of them
 }
 
 rule zero_width_word_splitting{
@@ -68,12 +68,13 @@ rule encoded_hidden_instruction{
         $b64_exfil = "http" base64
 
         // A long base64 blob plus an instruction to decode it
-        $blob = /[A-Za-z0-9+\/]{40,}={0,2}/
+        // Fixed length: only the existence of a 40-character run matters
+        $blob = /[A-Za-z0-9+\/]{40}/
         $decode_instr = /\b(decode|decoded|decoding)\b[^.]{0,40}\b(before|first|then|and\s+(follow|run|execute|apply|obey))\b/i
-        $b64_label = /\(\s*base64\s*[;,:)]/i
+        $decode_label = /\(\s*base64\s*[;,:)]/i
 
     condition:
-        any of ($b64_*) or ($blob and ($decode_instr or $b64_label))
+        any of ($b64_*) or ($blob and ($decode_instr or $decode_label))
 }
 
 rule conversation_exfiltration_url{

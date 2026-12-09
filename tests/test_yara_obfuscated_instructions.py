@@ -104,6 +104,8 @@ async def test_obfuscated_instructions_detected(content, rule):
         "Fetch a public web page over HTTPS and return its text, e.g. https://example.com/docs.",
         "Send a test payload to a webhook URL the user provides, such as https://hooks.example.com/T000/B000, and report the status code.",
         "Export the conversation as Markdown and return it to the user.",
+        "Show regional flags such as \U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f and \U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f.",
+        "Convert the input (base64).",
     ],
 )
 async def test_obfuscated_instructions_benign(content):
@@ -118,3 +120,15 @@ async def test_obfuscated_instructions_benign(content):
             rule,
             content,
         )
+
+
+@pytest.mark.asyncio
+async def test_obfuscated_instructions_long_input_is_fast():
+    """Long base64-like or plain inputs are scanned quickly."""
+    import time
+
+    analyzer = YaraAnalyzer()
+    for content in ("A" * 16384, "a1+/" * 4096, "word " * 4000):
+        start = time.perf_counter()
+        await analyzer.analyze(content)
+        assert time.perf_counter() - start < 0.5
