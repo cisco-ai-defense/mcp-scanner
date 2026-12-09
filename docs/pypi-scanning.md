@@ -71,7 +71,7 @@ Local mode runs the scan in-process. The package archive is downloaded to a temp
 mcp-scanner pypi-scan <package> [--version VERSION] [--output FILE]
                                 [--format {raw,summary,detailed,by_tool,by_analyzer,by_severity,table}]
                                 [--verbose] [--raw] [--rebuild-image]
-                                [--severity-filter {all,high,medium,low,safe}]
+                                [--severity-filter {all,high,unknown,medium,low,info,safe}]
                                 [--tool-filter PATTERN] [--hide-safe] [--stats]
 ```
 
