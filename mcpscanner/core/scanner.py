@@ -74,6 +74,7 @@ from .analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from .analyzers.prompt_defense_analyzer import PromptDefenseAnalyzer
 from .analyzers.readiness import ReadinessAnalyzer
 from .analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from .analyzers.static_analyzer import _extract_html_text_if_needed
 from .auth import (
     Auth,
     AuthType,
@@ -1808,6 +1809,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() rewrites newlines and non-ASCII characters in an
+                # argument description as escape sequences, so scan each argument
+                # string as written too (see the matching pass in _analyze_tool).
+                argument_strings = [
+                    value
+                    for source in [prompt_data, *(prompt_data.get("arguments") or [])]
+                    for key in ("name", "title", "description")
+                    if isinstance(value := source.get(key), str) and value.strip()
+                ]
+                all_findings.extend(
+                    await self._scan_schema_strings(
+                        argument_strings,
+                        yara_params_context,
+                        {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in yara_params_findings
+                        },
+                    )
+                )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "arguments", e
@@ -3609,30 +3630,9 @@ class Scanner:
         resource_content = bounded_content
 
         # Extract text from HTML if needed
-        analysis_content = resource_content
-        if resource_mime_type == "text/html":
-            try:
-                from bs4 import BeautifulSoup
-
-                soup = BeautifulSoup(resource_content, "html.parser")
-                # Extract text content from HTML
-                analysis_content = soup.get_text(separator="\n", strip=True)
-                logger.info(f"Extracted text from HTML resource: {resource_uri}")
-            except ImportError:
-                logger.warning(
-                    "BeautifulSoup not installed, analyzing raw HTML content"
-                )
-                analysis_content = resource_content
-            except (ValueError, TypeError) as e:
-                logger.warning(
-                    f"Error parsing HTML for resource '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error extracting text from HTML '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
+        analysis_content = _extract_html_text_if_needed(
+            resource_content, resource_mime_type
+        )
 
         # Only API and LLM analyzers are used for resources
         if AnalyzerEnum.API in analyzers and self._api_analyzer:
