@@ -22,6 +22,7 @@ from various clients and formats.
 
 import json
 import os
+import re
 from typing import Dict, List, Optional, Union
 from pydantic import ValidationError
 
@@ -65,6 +66,73 @@ def rebalance_command_args(command: str, args: List[str]) -> tuple[str, List[str
         return command_parts[0], command_parts[1:] + args
 
     return command, args
+
+
+_BLANK = re.compile(r"[ \t\r\n]*")
+
+
+def _string_end(text: str, start: int) -> int:
+    """Index just past the JSON string literal that opens at ``start``."""
+    i = start + 1
+    while i < len(text) and text[i] != '"':
+        i += 2 if text[i] == "\\" else 1
+    return i + 1
+
+
+def _strip_jsonc(text: str) -> str:
+    """Remove JSONC comments and trailing commas, leaving strings untouched.
+
+    VS Code reads ``settings.json`` and ``mcp.json`` as JSONC, so those files
+    may contain ``//`` and ``/* */`` comments and a comma before a closing
+    ``}`` or ``]``. The standard ``json`` module rejects all three.
+    """
+    out: List[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] == '"':
+            end = _string_end(text, i)
+            out.append(text[i:end])
+            i = end
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end == -1 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            out.append(" ")
+            i = len(text) if end == -1 else end + 2
+        else:
+            out.append(text[i])
+            i += 1
+    text = "".join(out)
+
+    # Drop a comma whose next non-blank character closes an object or array.
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] == '"':
+            end = _string_end(text, i)
+            out.append(text[i:end])
+            i = end
+            continue
+        if text[i] == ",":
+            after = _BLANK.match(text, i + 1).end()
+            if text[after : after + 1] in ("}", "]"):
+                i += 1
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _loads_json_or_jsonc(content: str) -> dict:
+    """Parse ``content`` as JSON, falling back to JSONC (see _strip_jsonc)."""
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as original:
+        try:
+            return json.loads(_strip_jsonc(content))
+        except json.JSONDecodeError:
+            raise original from None
 
 
 async def scan_mcp_config_file(path: str) -> MCPConfig:
@@ -153,9 +221,9 @@ async def scan_mcp_config_file(path: str) -> MCPConfig:
             try:
                 config = pyjson5.loads(content)
             except Exception:
-                config = json.loads(content)
+                config = _loads_json_or_jsonc(content)
         else:
-            config = json.loads(content)
+            config = _loads_json_or_jsonc(content)
 
         # Try to parse model
         result = parse_and_validate(config)
