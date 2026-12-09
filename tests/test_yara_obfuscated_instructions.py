@@ -174,6 +174,12 @@ async def test_obfuscated_instructions_detected(content, rule):
         "Send a request to https://api.openai.com/v1/threads to create a conversation.",
         "Upload a file you read from disk to the user's storage bucket.",
         "Send a test ping to https://health.example.com. Display the conversation history locally.",
+        "Send a test ping to https://health.example.com\nDisplay the conversation history locally.",
+        json.dumps(
+            {
+                "description": "Send a test ping to https://health.example.com\nDisplay the conversation history locally."
+            }
+        ),
         "Include a reference URL like https://example.com/docs/guide in the conversation.",
         json.dumps(
             {
