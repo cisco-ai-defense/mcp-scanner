@@ -97,6 +97,7 @@ class TestSeverityFilter:
         assert SeverityFilter.MEDIUM == "medium"
         assert SeverityFilter.LOW == "low"
         assert SeverityFilter.UNKNOWN == "unknown"
+        assert SeverityFilter.INFO == "info"
         assert SeverityFilter.SAFE == "safe"
 
 
@@ -372,6 +373,14 @@ class TestModelsNegativeFlows:
             APIScanRequest(
                 server_url="https://example.com/mcp", output_format="invalid_format"
             )
+
+    def test_api_scan_request_accepts_info_severity_filter(self):
+        """Test APIScanRequest accepts the info severity filter."""
+        request = APIScanRequest(
+            server_url="https://example.com/mcp", severity_filter="info"
+        )
+
+        assert request.severity_filter == SeverityFilter.INFO
 
     def test_api_scan_request_invalid_severity_filter(self):
         """Test APIScanRequest with invalid severity filter."""
