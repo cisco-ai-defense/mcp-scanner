@@ -55,8 +55,6 @@ def _validate_api_config(
     llm_scan: bool,
     llm_api_key: str,
     llm_model: str,
-    aws_region: str,
-    aws_profile: str,
 ) -> None:
     """Validate API configuration when API scan is requested.
 
@@ -66,8 +64,6 @@ def _validate_api_config(
         llm_scan (bool): Whether LLM scan is requested.
         llm_api_key (str): The LLM API key to validate.
         llm_model (str): The LLM model to use.
-        aws_region (str): AWS region for Bedrock.
-        aws_profile (str): AWS profile for Bedrock.
 
     Raises:
         HTTPException: If API scan is requested but config is invalid.
@@ -79,28 +75,15 @@ def _validate_api_config(
         )
 
     if llm_scan:
-        # Check if it's a Bedrock model
+        # Bedrock can also authenticate through the AWS credential chain
+        # (AWS_PROFILE, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or an IAM
+        # role), which Scanner and the CLI accept without an API key.
         is_bedrock = llm_model and "bedrock/" in llm_model
-
-        if is_bedrock:
-            # For Bedrock: Either API key OR AWS credentials (region/profile) must be configured
-            has_api_key = bool(llm_api_key)
-            has_aws_credentials = bool(aws_profile)
-
-            if not has_api_key and not has_aws_credentials:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"LLM analyzer with Bedrock model requested but configuration is missing. "
-                    f"Please set either {CONSTANTS.ENV_LLM_API_KEY} (for Bedrock API key) "
-                    f"or AWS credentials ({CONSTANTS.ENV_AWS_REGION}, {CONSTANTS.ENV_AWS_PROFILE}) environment variables.",
-                )
-        else:
-            # For non-Bedrock models: API key is required
-            if not llm_api_key:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"LLM analyzer requested but configuration is missing. Please set {CONSTANTS.ENV_LLM_API_KEY} environment variable.",
-                )
+        if not is_bedrock and not llm_api_key:
+            raise HTTPException(
+                status_code=400,
+                detail=f"LLM analyzer requested but configuration is missing. Please set {CONSTANTS.ENV_LLM_API_KEY} environment variable.",
+            )
 
 
 def _prepare_scanner_config(
@@ -142,8 +125,6 @@ def _prepare_scanner_config(
         needs_llm_credentials,
         llm_api_key_to_use,
         LLM_MODEL,
-        aws_region_to_use,
-        aws_profile_to_use,
     )
 
     # If not doing API scan, we don't need an API key
