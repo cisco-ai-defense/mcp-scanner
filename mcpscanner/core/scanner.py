@@ -921,8 +921,27 @@ class Scanner:
         sem: "asyncio.Semaphore",
     ) -> ResourceScanResult:
         """Per-resource meta-analysis worker. Bounded by ``sem``."""
-        if not result.findings:
+        if not result.findings or getattr(result, "is_listing_failure", False):
             # P2-2: see ``_meta_analyze_one_tool`` for rationale.
+            # Synthetic template-listing failure rows carry only an MCP
+            # infrastructure diagnostic; keep them outside META FP filtering
+            # so the error diagnostic and MCP error code cannot be stripped.
+            result.meta_filtered_findings = []
+            return result
+
+        # Keep ANALYZER INFRASTRUCTURE diagnostics outside META FP filtering so
+        # coverage-limit or analyzer-error diagnostics are never dropped as FPs.
+        infra_findings = [
+            f
+            for f in result.findings
+            if getattr(f, "threat_category", None) == "ANALYZER INFRASTRUCTURE"
+        ]
+        scannable_findings = [
+            f
+            for f in result.findings
+            if getattr(f, "threat_category", None) != "ANALYZER INFRASTRUCTURE"
+        ]
+        if not scannable_findings:
             result.meta_filtered_findings = []
             return result
 
@@ -937,23 +956,34 @@ class Scanner:
             "mime_type": result.resource_mime_type,
             "description": self._build_resource_description_for_meta(result),
         }
-        res_analyzers = list({f.analyzer for f in result.findings})
+        res_analyzers = list({f.analyzer for f in scannable_findings})
 
         async with sem:
             try:
                 meta_result = await self._meta_analyzer.analyze_findings(
-                    findings=result.findings,
+                    findings=scannable_findings,
                     analyzers_used=res_analyzers,
                     entity_context=entity_context,
                 )
-                kept, dropped = apply_meta_analysis(result.findings, meta_result)
+                kept, dropped = apply_meta_analysis(scannable_findings, meta_result)
+                if infra_findings:
+                    kept_ids = {id(f) for f in kept}
+                    final_findings = [
+                        f
+                        for f in result.findings
+                        if getattr(f, "threat_category", None)
+                        == "ANALYZER INFRASTRUCTURE"
+                        or id(f) in kept_ids
+                    ]
+                else:
+                    final_findings = kept
                 enriched = ResourceScanResult(
                     resource_uri=result.resource_uri,
                     resource_name=result.resource_name,
                     resource_mime_type=result.resource_mime_type,
                     status=result.status,
                     analyzers=result.analyzers,
-                    findings=kept,
+                    findings=final_findings,
                     server_source=result.server_source,
                     server_name=result.server_name,
                     analyzer_errors=result.analyzer_errors,
@@ -3885,8 +3915,20 @@ class Scanner:
         saw_page = False
         page_limit = MCPScannerConstants.MAX_RESOURCE_TEMPLATE_PAGES
         timeout = MCPScannerConstants.MCP_CONTENT_READ_TIMEOUT_SECONDS
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         try:
             for _ in range(page_limit):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    err = TimeoutError(
+                        f"Resource template listing exceeded {timeout}s"
+                    )
+                    logger.warning(
+                        f"Resource template listing on '{server_url}' "
+                        f"exceeded {timeout}s ({type(err).__name__})"
+                    )
+                    return templates, err, saw_page
                 # SDK 2.3 takes keyword-only params. A positional cursor
                 # raises TypeError before the request is sent. None starts
                 # the list; any other cursor, including "", asks for the
@@ -3899,7 +3941,7 @@ class Scanner:
                 try:
                     page = await asyncio.wait_for(
                         session.list_resource_templates(params=params),
-                        timeout=timeout,
+                        timeout=remaining,
                     )
                 except TimeoutError as e:
                     logger.warning(

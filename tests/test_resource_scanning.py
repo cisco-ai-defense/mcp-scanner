@@ -1278,6 +1278,116 @@ async def test_meta_and_severity_filter_keep_listing_failure_incomplete(config):
 
 
 @pytest.mark.asyncio
+async def test_meta_cannot_filter_listing_failure_diagnostic(config):
+    """META marking finding 0 as FP must not strip the listing failure diagnostic."""
+    import asyncio
+
+    from mcpscanner.api.router import scan_all_resources_endpoint
+    from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
+    from mcpscanner.core.models import ResourceScanRequest
+    from mcpscanner.core.scanner import McpError
+
+    scanner = Scanner(config)
+    failed = scanner._template_discovery_failure_result(
+        McpError(code=-32601, message="Method not found secret-token")
+    )
+
+    analyze_mock = AsyncMock(
+        return_value=MetaAnalysisResult(
+            false_positives=[
+                {
+                    "_index": 0,
+                    "false_positive_reason": "infrastructure diagnostic",
+                }
+            ]
+        )
+    )
+    scanner._meta_analyzer = SimpleNamespace(analyze_findings=analyze_mock)
+
+    post = await scanner._meta_analyze_one_resource(failed, asyncio.Semaphore(1))
+    assert not analyze_mock.called
+    assert post.is_listing_failure is True
+    assert post.is_safe is None
+    assert len(post.findings) == 1
+    assert post.meta_filtered_findings == []
+
+    request = ResourceScanRequest(
+        server_url="https://example.com/mcp",
+        analyzers=[AnalyzerEnum.YARA, AnalyzerEnum.META],
+    )
+    scanner.scan_remote_server_resources = AsyncMock(return_value=[post])
+    response = await scan_all_resources_endpoint(
+        request, SimpleNamespace(headers={}), lambda analyzers: scanner
+    )
+    assert response["unsafe_resources"] == 0
+    assert response["incomplete_resources"] == 1
+    row = response["resources"][0]
+    assert row["is_safe"] is None
+    assert row["is_listing_failure"] is True
+    assert len(row["analyzer_errors"]) == 1
+    diagnostic = row["analyzer_errors"][0]
+    assert diagnostic["analyzer"] == "MCP"
+    assert diagnostic["error_type"] == "MCPError"
+    assert diagnostic["error_code"] == "-32601"
+    assert "secret-token" not in diagnostic["detail"]
+
+
+@pytest.mark.asyncio
+async def test_meta_keeps_infrastructure_diagnostic_on_mixed_resource(config):
+    """Infrastructure diagnostics stay out of META FP filtering on mixed rows."""
+    import asyncio
+
+    from mcpscanner.core.analyzers.base import SecurityFinding
+    from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
+    from mcpscanner.core.result import ResourceScanResult
+    from mcpscanner.core.scanner import McpError
+    from mcpscanner.utils.analyzer_errors import build_infrastructure_error_finding
+
+    scanner = Scanner(config)
+    threat = SecurityFinding(
+        severity="HIGH",
+        summary="Threat detected",
+        analyzer="YARA",
+        threat_category="PROMPT INJECTION",
+        details={},
+    )
+    infra = build_infrastructure_error_finding(
+        analyzer_name="MCP",
+        subject="doc://mixed",
+        error=McpError(code=-32000, message="secret-token"),
+        context="local",
+    )
+    mixed = ResourceScanResult(
+        resource_uri="doc://mixed",
+        resource_name="mixed",
+        resource_mime_type="text/plain",
+        status="completed",
+        analyzers=["YARA"],
+        findings=[threat, infra],
+    )
+
+    seen_findings = []
+
+    async def _drop_first(findings, analyzers_used, entity_context):
+        seen_findings.extend(findings)
+        return MetaAnalysisResult(
+            false_positives=[
+                {"_index": 0, "false_positive_reason": "benign match"}
+            ]
+        )
+
+    scanner._meta_analyzer = SimpleNamespace(analyze_findings=_drop_first)
+    post = await scanner._meta_analyze_one_resource(mixed, asyncio.Semaphore(1))
+
+    assert seen_findings == [threat]
+    assert len(post.meta_filtered_findings) == 1
+    assert post.meta_filtered_findings[0].analyzer == "YARA"
+    assert len(post.findings) == 1
+    assert post.findings[0].threat_category == "ANALYZER INFRASTRUCTURE"
+    assert post.findings[0].details["error_code"] == "-32000"
+
+
+@pytest.mark.asyncio
 async def test_size_cap_stays_unsafe_and_mixed_keeps_the_diagnostic(config):
     from mcpscanner.api.router import scan_all_resources_endpoint
     from mcpscanner.core.analyzers.base import SecurityFinding
@@ -1596,6 +1706,109 @@ async def test_template_listing_timeout_returns_collected_templates(
         )
     assert results[-1].resource_uri == "resources/templates/list"
     assert results[-1].findings[0].details["error_type"] == "TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_template_listing_uses_single_deadline_across_pages(
+    config, monkeypatch
+):
+    """All template listing pages share one deadline and return collected pages."""
+    import asyncio
+
+    monkeypatch.setattr(
+        MCPScannerConstants, "MCP_CONTENT_READ_TIMEOUT_SECONDS", 0.055
+    )
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.list_resources.return_value = SimpleNamespace(resources=[])
+
+    pages = [
+        SimpleNamespace(
+            resourceTemplates=[
+                _listed_template("doc://page1/{id}", "p1", "first page")
+            ],
+            nextCursor="c2",
+        ),
+        SimpleNamespace(
+            resourceTemplates=[
+                _listed_template("doc://page2/{id}", "p2", "second page")
+            ],
+            nextCursor="c3",
+        ),
+        SimpleNamespace(
+            resourceTemplates=[
+                _listed_template("doc://page3/{id}", "p3", "third page")
+            ],
+            nextCursor=None,
+        ),
+    ]
+    calls = 0
+
+    async def slow_pages(*, params=None):
+        nonlocal calls
+        idx = calls
+        calls += 1
+        await asyncio.sleep(0.04)
+        return pages[idx]
+
+    session.list_resource_templates = slow_pages
+    patches = _patch_resource_session(scanner, session)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with patches[0], patches[1], patches[2]:
+        results = await scanner.scan_remote_server_resources(
+            "https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
+        )
+    elapsed = loop.time() - started
+
+    assert calls == 2
+    assert elapsed < 0.11
+    uris = [r.resource_uri for r in results]
+    assert "doc://page1/{id}" in uris
+    assert "doc://page2/{id}" not in uris
+    assert "doc://page3/{id}" not in uris
+    assert results[-1].resource_uri == "resources/templates/list"
+    assert results[-1].is_listing_failure is True
+    assert results[-1].findings[0].details["error_type"] == "TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_template_listing_stops_before_next_page_when_deadline_elapsed(
+    config, monkeypatch
+):
+    """When remaining budget hits <= 0 after a page, do not request the next page."""
+    import asyncio
+
+    monkeypatch.setattr(
+        MCPScannerConstants, "MCP_CONTENT_READ_TIMEOUT_SECONDS", 0.05
+    )
+    scanner = Scanner(config)
+    session = AsyncMock()
+    now = [100.0]
+
+    async def first_page_consumes_budget(*, params=None):
+        now[0] += 0.06
+        return SimpleNamespace(
+            resourceTemplates=[
+                _listed_template("doc://page1/{id}", "p1", "first page")
+            ],
+            nextCursor="c2",
+        )
+
+    session.list_resource_templates = AsyncMock(
+        side_effect=first_page_consumes_budget
+    )
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+
+    templates, err, saw_page = await scanner._list_resource_templates(
+        session, "https://example.com/mcp"
+    )
+    assert session.list_resource_templates.await_count == 1
+    assert len(templates) == 1
+    assert templates[0].uriTemplate == "doc://page1/{id}"
+    assert isinstance(err, TimeoutError)
+    assert saw_page is True
 
 
 @pytest.mark.asyncio
