@@ -149,6 +149,14 @@ export AWS_PROFILE="your-profile"
 export AWS_REGION="us-east-1"
 export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0" # Any AWS Bedrock supported model
 
+# AWS Bedrock Claude with the standard AWS credential chain
+# (access keys as below, or an IAM role on EC2/ECS/EKS/Lambda with no keys set)
+export AWS_ACCESS_KEY_ID="your-access-key-id"
+export AWS_SECRET_ACCESS_KEY="your-secret-access-key"
+export AWS_SESSION_TOKEN="your-session-token" # Only for temporary credentials
+export AWS_REGION="us-east-1"
+export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0" # Any AWS Bedrock supported model
+
 # AWS Bedrock Claude with API key (Bearer token)
 export MCP_SCANNER_LLM_API_KEY="bedrock-api-key-..." # Generated via Amazon Bedrock -> API Keys
 export AWS_REGION="us-east-1"
@@ -170,6 +178,8 @@ export MCP_SCANNER_LLM_MODEL="azure/gpt-5.2"
 # For Extended Thinking Models (longer timeout)
 export MCP_SCANNER_LLM_TIMEOUT=300
 ```
+Note: For AWS Bedrock models, `MCP_SCANNER_LLM_API_KEY` is optional. When it is not set, the CLI, SDK, and REST API authenticate through the standard AWS credential chain (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or an IAM role). `AWS_REGION` selects the Bedrock region.
+
 Note: If you are using models from Azure Foundry, set the MCP_SCANNER_LLM_BASE_URL and MCP_SCANNER_LLM_MODEL environment variables, as Microsoft has deprecated the need for MCP_SCANNER_LLM_API_VERSION.
 
 #### VirusTotal Configuration (for file/directory malware scanning)
