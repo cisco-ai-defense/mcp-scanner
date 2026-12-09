@@ -351,6 +351,19 @@ class OAuthHandler:
             scope=scope,
         )
 
+        if self.config.oauth_client_id:
+            storage = _PreRegisteredClientStorage(
+                storage,
+                _preregistered_client_info(
+                    self.config.oauth_client_id,
+                    self.config.oauth_client_secret,
+                    CONSTANTS.OAUTH_DEFAULT_REDIRECT_URI,
+                    grant_types,
+                    response_types,
+                    scope,
+                ),
+            )
+
         logger.debug(f"Creating OAuth provider for server: {server_url}")
         logger.debug(
             f"OAuth metadata: client_name={client_metadata.client_name}, scope={scope}"
@@ -363,6 +376,56 @@ class OAuthHandler:
             redirect_handler=redirect_handler,
             callback_handler=callback_handler,
         )
+
+
+def _preregistered_client_info(
+    client_id: str,
+    client_secret: Optional[str],
+    redirect_uri: str,
+    grant_types: List[str],
+    response_types: List[str],
+    scope: str,
+) -> OAuthClientInformationFull:
+    """Describe a client the authorization server already knows about."""
+    return OAuthClientInformationFull(
+        client_id=client_id,
+        client_secret=client_secret or None,
+        redirect_uris=[AnyUrl(redirect_uri)],
+        grant_types=grant_types,
+        response_types=response_types,
+        scope=scope,
+        token_endpoint_auth_method="client_secret_post" if client_secret else "none",
+    )
+
+
+class _PreRegisteredClientStorage(TokenStorage):
+    """Token storage that reports a pre-registered OAuth client.
+
+    The MCP SDK only skips dynamic client registration when the storage
+    returns client information, so a configured ``client_id`` /
+    ``client_secret`` has to be served from here. Tokens, and client
+    information the wrapped storage already holds for the same
+    ``client_id``, come from the wrapped storage.
+    """
+
+    def __init__(self, storage: TokenStorage, client_info: OAuthClientInformationFull):
+        self._storage = storage
+        self._client_info = client_info
+
+    async def get_tokens(self) -> Optional[OAuthToken]:
+        return await self._storage.get_tokens()
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        await self._storage.set_tokens(tokens)
+
+    async def get_client_info(self) -> Optional[OAuthClientInformationFull]:
+        stored = await self._storage.get_client_info()
+        if stored is not None and stored.client_id == self._client_info.client_id:
+            return stored
+        return self._client_info
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        await self._storage.set_client_info(client_info)
 
 
 def create_oauth_provider_from_config(
@@ -444,6 +507,19 @@ def create_oauth_provider_from_auth(
         grant_types=grant_types,
         response_types=response_types,
         scope=scope,
+    )
+
+    # Use the configured client instead of registering a new one.
+    storage = _PreRegisteredClientStorage(
+        storage,
+        _preregistered_client_info(
+            auth.client_id,
+            auth.client_secret,
+            redirect_uri,
+            grant_types,
+            response_types,
+            scope,
+        ),
     )
 
     logger.info(f"Creating OAuth provider from Auth parameter for server: {server_url}")
