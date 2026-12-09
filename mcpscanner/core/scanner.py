@@ -75,6 +75,7 @@ from .analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from .analyzers.prompt_defense_analyzer import PromptDefenseAnalyzer
 from .analyzers.readiness import ReadinessAnalyzer
 from .analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from .analyzers.static_analyzer import _extract_html_text_if_needed
 from .auth import (
     Auth,
     AuthType,
@@ -1844,6 +1845,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() rewrites newlines and non-ASCII characters in an
+                # argument description as escape sequences, so scan each argument
+                # string as written too (see the matching pass in _analyze_tool).
+                argument_strings = [
+                    value
+                    for source in [prompt_data, *(prompt_data.get("arguments") or [])]
+                    for key in ("name", "title", "description")
+                    if isinstance(value := source.get(key), str) and value.strip()
+                ]
+                all_findings.extend(
+                    await self._scan_schema_strings(
+                        argument_strings,
+                        yara_params_context,
+                        {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in yara_params_findings
+                        },
+                    )
+                )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "arguments", e
@@ -2870,6 +2891,33 @@ class Scanner:
         finally:
             await self._close_mcp_session(client_context, session)
 
+    @staticmethod
+    def _config_server_failure_result(
+        server_name: str, config_path: str, error: BaseException
+    ) -> ToolScanResult:
+        """Report a config server that could not be scanned.
+
+        Without this the server is left out of the results, and a config whose
+        servers all fail to start comes back as an empty, clean scan.
+        """
+        return ToolScanResult(
+            tool_name="(tools/list)",
+            tool_description="",
+            status="failed",
+            analyzers=[],
+            findings=[],
+            server_source=config_path,
+            server_name=server_name,
+            analyzer_errors=[
+                {
+                    "analyzer": "MCP",
+                    "content_type": "server connection",
+                    # The error text can carry URLs, headers or env values.
+                    "message": f"{type(error).__name__} while connecting to the server",
+                }
+            ],
+        )
+
     async def scan_well_known_mcp_configs(
         self,
         analyzers: Optional[List[AnalyzerEnum]] = None,
@@ -2888,6 +2936,7 @@ class Scanner:
 
         Returns:
             Dict[str, List[ToolScanResult]]: Dictionary mapping config file paths to scan results.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -2940,6 +2989,11 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     elif isinstance(server_config, RemoteServer):
@@ -2965,6 +3019,11 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     else:
@@ -2975,6 +3034,9 @@ class Scanner:
                 except Exception as e:
                     logger.error(
                         f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                    )
+                    config_results.append(
+                        self._config_server_failure_result(server_name, config_path, e)
                     )
                     logger.debug(f"Continuing with remaining servers...")
                     continue
@@ -3003,6 +3065,7 @@ class Scanner:
 
         Returns:
             List[ToolScanResult]: The results of scanning all servers in the config file.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -3054,6 +3117,11 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 elif isinstance(server_config, RemoteServer):
@@ -3077,6 +3145,11 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 else:
@@ -3087,6 +3160,9 @@ class Scanner:
             except Exception as e:
                 logger.error(
                     f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                )
+                all_results.append(
+                    self._config_server_failure_result(server_name, config_path, e)
                 )
                 logger.debug(f"Continuing with remaining servers...")
                 continue
@@ -3597,30 +3673,9 @@ class Scanner:
         resource_content = bounded_content
 
         # Extract text from HTML if needed
-        analysis_content = resource_content
-        if resource_mime_type == "text/html":
-            try:
-                from bs4 import BeautifulSoup
-
-                soup = BeautifulSoup(resource_content, "html.parser")
-                # Extract text content from HTML
-                analysis_content = soup.get_text(separator="\n", strip=True)
-                logger.info(f"Extracted text from HTML resource: {resource_uri}")
-            except ImportError:
-                logger.warning(
-                    "BeautifulSoup not installed, analyzing raw HTML content"
-                )
-                analysis_content = resource_content
-            except (ValueError, TypeError) as e:
-                logger.warning(
-                    f"Error parsing HTML for resource '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error extracting text from HTML '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
+        analysis_content = _extract_html_text_if_needed(
+            resource_content, resource_mime_type
+        )
 
         # Only API and LLM analyzers are used for resources
         if AnalyzerEnum.API in analyzers and self._api_analyzer:

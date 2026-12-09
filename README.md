@@ -149,6 +149,14 @@ export AWS_PROFILE="your-profile"
 export AWS_REGION="us-east-1"
 export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0" # Any AWS Bedrock supported model
 
+# AWS Bedrock Claude with the standard AWS credential chain
+# (access keys as below, or an IAM role on EC2/ECS/EKS/Lambda with no keys set)
+export AWS_ACCESS_KEY_ID="your-access-key-id"
+export AWS_SECRET_ACCESS_KEY="your-secret-access-key"
+export AWS_SESSION_TOKEN="your-session-token" # Only for temporary credentials
+export AWS_REGION="us-east-1"
+export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0" # Any AWS Bedrock supported model
+
 # AWS Bedrock Claude with API key (Bearer token)
 export MCP_SCANNER_LLM_API_KEY="bedrock-api-key-..." # Generated via Amazon Bedrock -> API Keys
 export AWS_REGION="us-east-1"
@@ -170,6 +178,8 @@ export MCP_SCANNER_LLM_MODEL="azure/gpt-5.2"
 # For Extended Thinking Models (longer timeout)
 export MCP_SCANNER_LLM_TIMEOUT=300
 ```
+Note: For AWS Bedrock models, `MCP_SCANNER_LLM_API_KEY` is optional. When it is not set, the CLI, SDK, and REST API authenticate through the standard AWS credential chain (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or an IAM role). `AWS_REGION` selects the Bedrock region.
+
 Note: If you are using models from Azure Foundry, set the MCP_SCANNER_LLM_BASE_URL and MCP_SCANNER_LLM_MODEL environment variables, as Microsoft has deprecated the need for MCP_SCANNER_LLM_API_VERSION.
 
 #### VirusTotal Configuration (for file/directory malware scanning)
@@ -316,7 +326,7 @@ asyncio.run(main())
 - **known-configs**: scan servers from well-known client config locations on this machine; optional `--bearer-token`, `--stderr-file`.
 - **prompts**: scan prompts on an MCP server. Requires `--server-url`; optional `--prompt-name`, `--bearer-token`, `--header`.
 - **resources**: scan resources on an MCP server. Requires `--server-url`; optional `--resource-uri`, `--mime-types`, `--bearer-token`, `--header`.
-- **instructions**: scan server instructions from the connect handshake (`DiscoverResult` on mcp 2.0, `InitializeResult` on legacy servers). Requires `--server-url`; optional `--bearer-token`.
+- **instructions**: scan server instructions from the connect handshake (`DiscoverResult` on mcp 2.0, `InitializeResult` on legacy servers). Requires `--server-url`; optional `--bearer-token`, `--header`.
 - **virustotal**: scan files or directories for malware using VirusTotal hash lookups. Requires a `scan_path` argument (file or directory).
 - **pypi-scan**: download and scan a PyPI package with behavioral analysis. Docker-sandboxed by default; pass `--no-docker` (or `use_docker=False` in the SDK) to run in-process — package code is never executed in either mode.
 - **npm-scan**: download and scan an npm package with full behavioral analysis on JavaScript / TypeScript sources. Docker-sandboxed by default; supports `--no-docker` for SDK / CI environments.
@@ -354,10 +364,10 @@ mcp-scanner --analyzers yara --format summary \
   stdio --stdio-command uvx \
   --stdio-arg=--from --stdio-arg=mcp-server-fetch --stdio-arg=mcp-server-fetch
 
-# Or list-form (ensure it doesn't conflict with later flags)
+# Or one comma-separated value (use "=" so the leading "--from" is not read as a flag)
 mcp-scanner --analyzers yara --detailed \
   stdio --stdio-command uvx \
-  --stdio-args --from mcp-server-fetch mcp-server-fetch
+  --stdio-args=--from,mcp-server-fetch,mcp-server-fetch
 
 # Scan only a specific tool on the stdio server
 mcp-scanner --analyzers yara --format summary \
@@ -457,6 +467,9 @@ mcp-scanner --raw instructions --server-url http://127.0.0.1:8000/mcp
 
 # With authentication
 mcp-scanner instructions --server-url https://your-server.com/mcp --bearer-token "$TOKEN"
+
+# With a custom header
+mcp-scanner instructions --server-url https://your-server.com/mcp --header "X-API-Key: $API_KEY"
 ```
 
 #### VirusTotal Malware Scanning
