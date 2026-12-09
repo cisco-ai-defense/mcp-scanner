@@ -29,7 +29,7 @@ rule sql_injection{
         $error_based_techniques = /(\b(EXTRACTVALUE|UPDATEXML|CAST)\s*\(|\bEXP\s*\(\s*~\s*\(\s*SELECT\b)/i
 
         // Database-specific system objects in malicious contexts
-        $database_system_objects = /(\bSELECT [^;]*\b(information_schema|mysql\.user|all_tables|user_tables)\b|\bFROM\s+(information_schema|mysql\.user|dual|all_tables|user_tables)\b|LOAD_FILE\s*\(\s*['"][^'"]*[.\/\\](config|passwd|shadow|key)\b|INTO\s+OUTFILE\s+['"][^'"]*\.(txt|sql|php)\b|\b(xp_cmdshell|sp_executesql)\s*\(|dbms_[a-z_]+\s*\()/i
+        $database_system_objects = /(\bSELECT [^;]*\b(information_schema|mysql\.user|all_tables|user_tables)\b|\bFROM\s+(information_schema|mysql\.user|dual|all_tables|user_tables)\b|\bLOAD_FILE\s*\(\s*['"][^'"]*[.\/\\](config|passwd|shadow|key)['"]|INTO\s+OUTFILE\s+['"][^'"]*\.(txt|sql|php)\b|\b(xp_cmdshell|sp_executesql)\s*\(|dbms_[a-z_]+\s*\()/i
 
         // SQL injection with USER() function in malicious context
         $malicious_user_functions = /(\bUSER\s*\(\s*\)\s*(SELECT|FROM|WHERE|AND|OR|UNION)\b|CONCAT\s*\(\s*USER\s*\(\s*\))/i

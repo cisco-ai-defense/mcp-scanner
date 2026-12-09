@@ -30,7 +30,7 @@ rule command_injection{
         $ansi_escape_codes = /\\u001b\[[0-9;]*m/
 
         // Reverse shell patterns
-        $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|\/dev\/tcp\b)/i
+        $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|(^|[^A-Za-z0-9._-])\/dev\/tcp\/)/i
 
         // Windows commands
         $windows_cmds = /\b(cmd\s*\/[ck]|powershell|net\s+user|reg\s+|wmic|rundll32\b)/i
