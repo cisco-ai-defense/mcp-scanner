@@ -471,6 +471,8 @@ async def scan_tool_endpoint(
         logger.debug(f"Tool scan completed successfully for {request.tool_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in tool scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -566,6 +568,8 @@ async def scan_all_tools_endpoint(
 
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in full server scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -647,6 +651,8 @@ async def scan_prompt_endpoint(
         logger.debug(f"Prompt scan completed successfully for {request.prompt_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -739,6 +745,8 @@ async def scan_all_prompts_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -834,6 +842,8 @@ async def scan_resource_endpoint(
         logger.debug(f"Resource scan completed successfully for {request.resource_uri}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -1046,6 +1056,8 @@ async def scan_all_resources_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -1089,8 +1101,14 @@ async def scan_instructions_endpoint(
         if request.auth:
             if request.auth.auth_type == AuthType.BEARER:
                 auth = Auth.bearer(request.auth.bearer_token)
-            if request.auth.auth_type == AuthType.APIKEY:
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.auth_type == AuthType.APIKEY:
                 auth = Auth.apikey(request.auth.api_key, request.auth.api_key_header)
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.custom_headers:
+                auth = Auth.custom(request.auth.custom_headers)
 
         result = await scanner.scan_remote_server_instructions(
             server_url=request.server_url,
@@ -1121,6 +1139,8 @@ async def scan_instructions_endpoint(
         logger.debug(f"Instructions scan completed successfully")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in instructions scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
