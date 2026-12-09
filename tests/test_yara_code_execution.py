@@ -36,6 +36,9 @@ async def _is_code_exec(text: str) -> bool:
         "Uses subprocess.Popen(cmd, shell=True) internally",
         "Calls subprocess.check_output(cmd) and returns it",
         "Decodes with printf \\x41\\x42\\x43 and pipes it to sh",
+        "Runs printf '\\x41\\x42' | sh",
+        'Runs printf "\\x41\\x42" | sh',
+        "Runs printf \\\\x41\\\\x42 | sh",
     ],
 )
 async def test_code_execution_detected(text):
@@ -48,6 +51,12 @@ async def test_code_execution_detected(text):
     [
         "Does not use the subprocess module.",
         "Formats text with printf style placeholders.",
+        "Raises subprocess.TimeoutExpired (if timed out)",
+        "Returns subprocess.CompletedProcess (stdout/stderr)",
+        "Handles subprocess.CalledProcessError (non-zero exit code)",
+        "Uses subprocess.PIPE (captures output)",
+        "Escapes arguments using subprocess.list2cmdline(args)",
+        "Formats hex with printf \\x escapes in docs",
     ],
 )
 async def test_code_execution_benign_not_flagged(text):
