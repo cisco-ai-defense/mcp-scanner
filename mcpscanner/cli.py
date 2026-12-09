@@ -1922,7 +1922,7 @@ async def main():
     )
     parser.add_argument(
         "--severity-filter",
-        choices=["all", "high", "unknown", "medium", "low", "safe"],
+        choices=[s.value for s in SeverityFilter],
         default="all",
         help="Filter results by severity level (default: %(default)s)",
     )
@@ -3153,21 +3153,8 @@ async def main():
         else:
             output_format = OutputFormat.SUMMARY
 
-        # Determine severity filter
-        if args.severity_filter == "all":
-            severity_filter = SeverityFilter.ALL
-        elif args.severity_filter == "high":
-            severity_filter = SeverityFilter.HIGH
-        elif args.severity_filter == "unknown":
-            severity_filter = SeverityFilter.UNKNOWN
-        elif args.severity_filter == "medium":
-            severity_filter = SeverityFilter.MEDIUM
-        elif args.severity_filter == "low":
-            severity_filter = SeverityFilter.LOW
-        elif args.severity_filter == "safe":
-            severity_filter = SeverityFilter.SAFE
-        else:
-            severity_filter = SeverityFilter.ALL
+        # argparse restricts --severity-filter to SeverityFilter values
+        severity_filter = SeverityFilter(args.severity_filter)
 
         # Generate and display report
         formatted_output = formatter.format_output(
