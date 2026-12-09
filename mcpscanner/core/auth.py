@@ -22,13 +22,18 @@ including token storage and OAuth client provider setup.
 
 import asyncio
 from enum import Enum
-from typing import Optional, List, Callable, Tuple, Dict
+from typing import Any, Awaitable, Optional, List, Callable, Tuple, Dict
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from pydantic import AnyUrl, SecretStr, BaseModel
 from mcp.client.auth import OAuthClientProvider, TokenStorage
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.shared.auth import (
+    AuthorizationCodeResult,
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthToken,
+)
 
 from ..config.config import Config
 from ..config.constants import CONSTANTS
@@ -265,6 +270,35 @@ class InMemoryTokenStorage(TokenStorage):
         logger.debug("OAuth client info stored in memory")
 
 
+def _to_authorization_code_result(result: Any) -> AuthorizationCodeResult:
+    """Normalize a callback handler's return value for the MCP SDK.
+
+    mcp>=2 reads ``code``, ``state`` and ``iss`` off an
+    ``AuthorizationCodeResult``. Handlers written for the earlier
+    ``(code, state)`` tuple contract are still accepted.
+    """
+    if isinstance(result, AuthorizationCodeResult):
+        return result
+    if isinstance(result, tuple) and len(result) == 2:
+        code, state = result
+        return AuthorizationCodeResult(code=code, state=state)
+    raise TypeError(
+        "OAuth callback handler must return an AuthorizationCodeResult or a "
+        f"(code, state) tuple, got {type(result).__name__}"
+    )
+
+
+def _as_sdk_callback_handler(
+    callback_handler: Callable[[], Awaitable[Any]],
+) -> Callable[[], Awaitable[AuthorizationCodeResult]]:
+    """Wrap ``callback_handler`` so it always yields an AuthorizationCodeResult."""
+
+    async def _callback() -> AuthorizationCodeResult:
+        return _to_authorization_code_result(await callback_handler())
+
+    return _callback
+
+
 class OAuthHandler:
     """OAuth handler for MCP Scanner authentication.
 
@@ -289,11 +323,12 @@ class OAuthHandler:
         logger.info(f"OAuth authorization required. Visit: {auth_url}")
         print(f"Visit the following URL to authorize the application: {auth_url}")
 
-    async def handle_callback(self) -> Tuple[str, Optional[str]]:
+    async def handle_callback(self) -> AuthorizationCodeResult:
         """Handle OAuth callback by prompting for the callback URL.
 
         Returns:
-            Tuple[str, Optional[str]]: A tuple containing (code, state).
+            AuthorizationCodeResult: The ``code``, ``state`` and (RFC 9207)
+            ``iss`` parameters from the callback URL.
         """
         callback_url = input("Paste the callback URL here: ")
         params = parse_qs(urlparse(callback_url).query)
@@ -303,9 +338,10 @@ class OAuthHandler:
 
         code = params["code"][0]
         state = params.get("state", [None])[0]
+        iss = params.get("iss", [None])[0]
 
         logger.debug(f"OAuth callback processed: code received, state={state}")
-        return code, state
+        return AuthorizationCodeResult(code=code, state=state, iss=iss)
 
     def create_oauth_provider(
         self,
@@ -333,6 +369,8 @@ class OAuthHandler:
 
         if callback_handler is None:
             callback_handler = self.handle_callback
+
+        callback_handler = _as_sdk_callback_handler(callback_handler)
 
         # Parse OAuth scopes from config or use defaults
         scopes = self.config.oauth_scopes or [CONSTANTS.OAUTH_DEFAULT_SCOPE]
@@ -425,6 +463,8 @@ def create_oauth_provider_from_auth(
             redirect_handler = temp_handler.handle_redirect
         if callback_handler is None:
             callback_handler = temp_handler.handle_callback
+
+    callback_handler = _as_sdk_callback_handler(callback_handler)
 
     # Parse OAuth scopes
     scopes = auth.scopes or [CONSTANTS.OAUTH_DEFAULT_SCOPE]

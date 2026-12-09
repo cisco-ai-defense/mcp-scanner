@@ -326,7 +326,7 @@ asyncio.run(main())
 - **known-configs**: scan servers from well-known client config locations on this machine; optional `--bearer-token`, `--stderr-file`.
 - **prompts**: scan prompts on an MCP server. Requires `--server-url`; optional `--prompt-name`, `--bearer-token`, `--header`.
 - **resources**: scan resources on an MCP server. Requires `--server-url`; optional `--resource-uri`, `--mime-types`, `--bearer-token`, `--header`.
-- **instructions**: scan server instructions from the connect handshake (`DiscoverResult` on mcp 2.0, `InitializeResult` on legacy servers). Requires `--server-url`; optional `--bearer-token`.
+- **instructions**: scan server instructions from the connect handshake (`DiscoverResult` on mcp 2.0, `InitializeResult` on legacy servers). Requires `--server-url`; optional `--bearer-token`, `--header`.
 - **virustotal**: scan files or directories for malware using VirusTotal hash lookups. Requires a `scan_path` argument (file or directory).
 - **pypi-scan**: download and scan a PyPI package with behavioral analysis. Docker-sandboxed by default; pass `--no-docker` (or `use_docker=False` in the SDK) to run in-process — package code is never executed in either mode.
 - **npm-scan**: download and scan an npm package with full behavioral analysis on JavaScript / TypeScript sources. Docker-sandboxed by default; supports `--no-docker` for SDK / CI environments.
@@ -364,10 +364,10 @@ mcp-scanner --analyzers yara --format summary \
   stdio --stdio-command uvx \
   --stdio-arg=--from --stdio-arg=mcp-server-fetch --stdio-arg=mcp-server-fetch
 
-# Or list-form (ensure it doesn't conflict with later flags)
+# Or one comma-separated value (use "=" so the leading "--from" is not read as a flag)
 mcp-scanner --analyzers yara --detailed \
   stdio --stdio-command uvx \
-  --stdio-args --from mcp-server-fetch mcp-server-fetch
+  --stdio-args=--from,mcp-server-fetch,mcp-server-fetch
 
 # Scan only a specific tool on the stdio server
 mcp-scanner --analyzers yara --format summary \
@@ -467,6 +467,9 @@ mcp-scanner --raw instructions --server-url http://127.0.0.1:8000/mcp
 
 # With authentication
 mcp-scanner instructions --server-url https://your-server.com/mcp --bearer-token "$TOKEN"
+
+# With a custom header
+mcp-scanner instructions --server-url https://your-server.com/mcp --header "X-API-Key: $API_KEY"
 ```
 
 #### VirusTotal Malware Scanning

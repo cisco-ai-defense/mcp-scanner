@@ -80,3 +80,24 @@ def test_static_scan_label_lists_every_scanned_file():
     )
 
     assert _static_scan_label(args) == "static:tools.json,resources.json"
+
+
+@pytest.mark.asyncio
+async def test_severity_filter_accepts_info(tmp_path, capsys):
+    tools_file = tmp_path / "tools.json"
+    tools_file.write_text(json.dumps(TOOLS), encoding="utf-8")
+
+    argv = [
+        "mcp-scanner",
+        "--analyzers",
+        "yara",
+        "--severity-filter",
+        "info",
+        "static",
+        "--tools",
+        str(tools_file),
+    ]
+    with patch("sys.argv", argv):
+        await main()
+
+    assert "invalid choice" not in capsys.readouterr().err
