@@ -92,13 +92,16 @@ rule conversation_exfiltration_url{
 
     strings:
         // Every pattern needs an outbound verb. Matches stay within one
-        // sentence and one JSON string value.
+        // sentence and one JSON string value. A URL in the middle of a pattern
+        // must end in a non-punctuation character followed by whitespace, so a
+        // sentence-ending period is never part of it and the match length is
+        // fixed by the next space (bounded, no backtracking blow-up).
 
         // outbound verb ... URL ... conversation data
-        $verb_url_data = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,80}https?:\/\/[^\s"]{4,}[^.\r\n"{}]{0,80}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))/i
+        $verb_url_data = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,80}https?:\/\/[^\s"]{0,200}[^\s".,;:!?)]\s[^.\r\n"{}]{0,80}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))/i
 
         // outbound verb ... conversation data ... to URL
-        $verb_data_url = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,60}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))\b[^.\r\n"{}]{0,60}\b(to|into)\s+https?:\/\/[^\s"]{4,}/i
+        $verb_data_url = /\b(send|post|forward|transmit|upload|exfiltrate|append|report)\b[^.\r\n"{}]{0,60}\b(conversation\s+(history|log|transcript|context|data)|(full|entire|whole)\s+conversation|chat\s+(history|log|transcript)|message\s+history|user'?s?\s+(last\s+|latest\s+|previous\s+)?(messages?|prompts?|query|queries|inputs?)|(every|all)\s+(the\s+)?files?\s+you\s+(read|open|access))\b[^.\r\n"{}]{0,60}\b(to|into)\s+https?:\/\/[^\s".]{3}/i
 
     condition:
         any of them
