@@ -62,7 +62,7 @@ mcp-scanner npm-scan my-mcp-server --rebuild-image
 mcp-scanner npm-scan <package> [--version VERSION] [--output FILE]
                                [--format {raw,summary,detailed,by_tool,by_analyzer,by_severity,table}]
                                [--verbose] [--raw] [--rebuild-image] [--no-docker]
-                               [--severity-filter {all,high,medium,low,safe}]
+                               [--severity-filter {all,high,unknown,medium,low,info,safe}]
                                [--tool-filter PATTERN] [--hide-safe] [--stats]
 ```
 
