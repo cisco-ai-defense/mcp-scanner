@@ -2597,3 +2597,38 @@ class TestRealAttacksStillFire:
         assert any(
             "PROMPT INJECTION" in t.upper() for t in threats
         ), f"TP regression: a later consent clause cleared the gate: {threats}"
+
+
+# --- PHP exec calls need a call paren ---
+
+
+async def _is_code_execution(text):
+    findings = await YaraAnalyzer().analyze(text)
+    return any(f.details["raw_response"]["rule"] == "code_execution" for f in findings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Asserts that the input is a valid URL.",
+        "Compatible with subprocess.Popen objects",
+        "Returns a Popen handle for the caller",
+    ],
+)
+async def test_php_exec_names_in_prose_are_not_code_execution(text):
+    assert not await _is_code_execution(text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "assert($_GET['cmd']);",
+        "$h = popen ($cmd, 'r');",
+        "call_user_func_array($fn, $args);",
+        "create_function('$a', $body);",
+    ],
+)
+async def test_php_exec_calls_are_code_execution(text):
+    assert await _is_code_execution(text)
