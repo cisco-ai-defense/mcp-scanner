@@ -310,28 +310,32 @@ def _matching_variants(
     "ignore" without changing how visible text is scanned.
 
     When the content hides a message with variation-selector smuggling or
-    Sneaky Bits, one more reading has that message decoded. It is added next
-    to the others rather than replacing them, so the readings above still see
-    the content exactly as before.
+    Sneaky Bits, the same readings are made again with that message decoded,
+    since the hidden text can use the same tricks. They are added after the
+    others rather than replacing them, so the readings of the original content
+    stay exactly as before.
     """
     variants = [content]
-    candidates = []
+    sources = [content]
     decoded = _decode_invisible_smuggling(content)
     if decoded != content:
-        candidates.append(_normalize_for_matching(decoded))
-    for drop_selectors in (False, True):
-        candidates.append(
-            _normalize_for_matching(content, drop_variation_selectors=drop_selectors)
-        )
-        candidates.append(
-            _normalize_for_matching(
-                content,
-                format_char_replacement=" ",
-                drop_variation_selectors=drop_selectors,
+        sources.append(decoded)
+    candidates = []
+    for source in sources:
+        candidates.append(source)
+        for drop_selectors in (False, True):
+            candidates.append(
+                _normalize_for_matching(source, drop_variation_selectors=drop_selectors)
             )
-        )
-    if vocabulary:
-        candidates.append(_merge_by_vocabulary(content, vocabulary))
+            candidates.append(
+                _normalize_for_matching(
+                    source,
+                    format_char_replacement=" ",
+                    drop_variation_selectors=drop_selectors,
+                )
+            )
+        if vocabulary:
+            candidates.append(_merge_by_vocabulary(source, vocabulary))
     for candidate in candidates:
         if candidate not in variants:
             variants.append(candidate)
