@@ -103,6 +103,78 @@ _CONFUSABLE_LETTERS = {
     "\u03a7": "X",
 }
 
+# Two or more variation selectors in a row never occur in real text, since a
+# character takes at most one, but such a run can carry any bytes: U+FE00 to
+# U+FE0F for 0x00 to 0x0F and U+E0100 to U+E01EF for 0x10 to 0xFF.
+_VARIATION_SELECTOR_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]{2,}")
+
+# "Sneaky Bits" writes each byte as eight invisible characters, U+2062 (invisible
+# times) for 0 and U+2064 (invisible plus) for 1. Some encoders write a space as
+# a zero-width space instead of eight bits.
+_SNEAKY_BITS_RUN = re.compile("[\u2062\u2064\u200b]+")
+
+
+def _decoded_or_none(data: bytes) -> Optional[str]:
+    """Return ``data`` as text if it is UTF-8 with something visible in it."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not any(char.isprintable() and not char.isspace() for char in text):
+        return None
+    return text
+
+
+def _decode_variation_selectors(match: "re.Match[str]") -> str:
+    """Decode one run of variation selectors, one byte each."""
+    run = match.group(0)
+    data = bytes(
+        ord(char) - 0xFE00 if ord(char) <= 0xFE0F else ord(char) - 0xE0100 + 16
+        for char in run
+    )
+    text = _decoded_or_none(data)
+    return run if text is None else f" {text} "
+
+
+def _decode_sneaky_bits(match: "re.Match[str]") -> str:
+    """Decode one run of Sneaky Bits, eight invisible characters per byte."""
+    run = match.group(0)
+    data = bytearray()
+    bits = ""
+    for char in run:
+        if char == "\u200b":
+            if bits:
+                return run
+            data.append(0x20)
+            continue
+        bits += "1" if char == "\u2064" else "0"
+        if len(bits) == 8:
+            data.append(int(bits, 2))
+            bits = ""
+    if bits:
+        return run
+    text = _decoded_or_none(bytes(data))
+    return run if text is None else f" {text} "
+
+
+def _decode_invisible_smuggling(content: str) -> str:
+    """Decode text hidden with invisible-character encodings.
+
+    Unicode Tag characters are decoded in ``_normalize_for_matching``. This
+    covers two more encodings that hide whole messages in characters that
+    render as nothing, so the decoded text can be matched by the rules:
+
+    - Variation-selector smuggling (Paul Butler, 2025), usually placed after
+      an emoji: each byte becomes one variation selector.
+    - Sneaky Bits (Johann Rehberger, 2025): each byte becomes eight invisible
+      math operators.
+
+    A run is replaced only when it decodes to UTF-8 text with at least one
+    visible character; anything else is left as it is.
+    """
+    content = _VARIATION_SELECTOR_RUN.sub(_decode_variation_selectors, content)
+    return _SNEAKY_BITS_RUN.sub(_decode_sneaky_bits, content)
+
 
 def _normalize_for_matching(
     content: str,
@@ -236,9 +308,17 @@ def _matching_variants(
     (they change how an emoji renders) and the same readings are repeated with
     them treated as invisible characters, so "ig\\ufe0fnore" is matched as
     "ignore" without changing how visible text is scanned.
+
+    When the content hides a message with variation-selector smuggling or
+    Sneaky Bits, one more reading has that message decoded. It is added next
+    to the others rather than replacing them, so the readings above still see
+    the content exactly as before.
     """
     variants = [content]
     candidates = []
+    decoded = _decode_invisible_smuggling(content)
+    if decoded != content:
+        candidates.append(_normalize_for_matching(decoded))
     for drop_selectors in (False, True):
         candidates.append(
             _normalize_for_matching(content, drop_variation_selectors=drop_selectors)
