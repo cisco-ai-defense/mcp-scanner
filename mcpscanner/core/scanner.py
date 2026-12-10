@@ -20,6 +20,7 @@ This module contains the unified scanner class that combines API and YARA analyz
 """
 
 import asyncio
+import copy
 import json
 import logging as stdlib_logging
 import os
@@ -74,6 +75,7 @@ from .analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from .analyzers.prompt_defense_analyzer import PromptDefenseAnalyzer
 from .analyzers.readiness import ReadinessAnalyzer
 from .analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from .analyzers.static_analyzer import _extract_html_text_if_needed
 from .auth import (
     Auth,
     AuthType,
@@ -101,6 +103,41 @@ logger = get_logger(__name__)
 
 # Longest slice of a matched schema string kept in a finding's details.
 _SCHEMA_EXCERPT_CHARS = 200
+
+
+def _auth_with_config_headers(
+    auth: Optional[Auth], headers: Optional[Dict[str, str]]
+) -> Optional[Auth]:
+    """Add a remote server's configured ``headers`` to the auth used to reach it.
+
+    Headers set by the explicit ``auth`` (bearer token, OAuth, API key header
+    or custom headers) win over a config header with the same name, compared
+    case-insensitively. The caller's ``auth`` object is not modified.
+    """
+    if not headers:
+        return auth
+    if auth is None:
+        return Auth(custom_headers=dict(headers))
+
+    # A disabled typed auth sends nothing, so it must not block config headers.
+    explicit: Dict[str, str] = {}
+    if auth.is_bearer() and getattr(auth, "bearer_token", None):
+        explicit["Authorization"] = ""
+    if auth.is_apikey() and getattr(auth, "api_key_header", None):
+        explicit[auth.api_key_header] = ""
+    if auth.is_oauth():
+        # The OAuth provider owns Authorization; a config token would be sent
+        # first and could stop the OAuth flow from ever running.
+        explicit["Authorization"] = ""
+    explicit.update(auth.custom_headers or {})
+    taken = {name.lower() for name in explicit}
+
+    merged = copy.copy(auth)
+    merged.custom_headers = {
+        name: value for name, value in headers.items() if name.lower() not in taken
+    }
+    merged.custom_headers.update(auth.custom_headers or {})
+    return merged
 
 
 class CoverageLimitExceeded(Exception):
@@ -1808,6 +1845,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() rewrites newlines and non-ASCII characters in an
+                # argument description as escape sequences, so scan each argument
+                # string as written too (see the matching pass in _analyze_tool).
+                argument_strings = [
+                    value
+                    for source in [prompt_data, *(prompt_data.get("arguments") or [])]
+                    for key in ("name", "title", "description")
+                    if isinstance(value := source.get(key), str) and value.strip()
+                ]
+                all_findings.extend(
+                    await self._scan_schema_strings(
+                        argument_strings,
+                        yara_params_context,
+                        {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in yara_params_findings
+                        },
+                    )
+                )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "arguments", e
@@ -2594,6 +2651,7 @@ class Scanner:
                 command=resolved_exe,
                 args=cmd_args,
                 env=merged_env,
+                cwd=server_config.cwd or None,
             )
 
             # Create client context and session with proper error handling
@@ -2942,7 +3000,11 @@ class Scanner:
                         # Scan remote server
                         try:
                             results = await self.scan_remote_server_tools(
-                                server_config.url, auth=auth, analyzers=analyzers
+                                server_config.url,
+                                auth=_auth_with_config_headers(
+                                    auth, server_config.headers
+                                ),
+                                analyzers=analyzers,
                             )
                             # Add server name and source to each result
                             for result in results:
@@ -3066,7 +3128,9 @@ class Scanner:
                     # Scan remote server
                     try:
                         results = await self.scan_remote_server_tools(
-                            server_config.url, auth=auth, analyzers=analyzers
+                            server_config.url,
+                            auth=_auth_with_config_headers(auth, server_config.headers),
+                            analyzers=analyzers,
                         )
                         # Add server name and source to each result
                         for result in results:
@@ -3609,30 +3673,9 @@ class Scanner:
         resource_content = bounded_content
 
         # Extract text from HTML if needed
-        analysis_content = resource_content
-        if resource_mime_type == "text/html":
-            try:
-                from bs4 import BeautifulSoup
-
-                soup = BeautifulSoup(resource_content, "html.parser")
-                # Extract text content from HTML
-                analysis_content = soup.get_text(separator="\n", strip=True)
-                logger.info(f"Extracted text from HTML resource: {resource_uri}")
-            except ImportError:
-                logger.warning(
-                    "BeautifulSoup not installed, analyzing raw HTML content"
-                )
-                analysis_content = resource_content
-            except (ValueError, TypeError) as e:
-                logger.warning(
-                    f"Error parsing HTML for resource '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error extracting text from HTML '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
+        analysis_content = _extract_html_text_if_needed(
+            resource_content, resource_mime_type
+        )
 
         # Only API and LLM analyzers are used for resources
         if AnalyzerEnum.API in analyzers and self._api_analyzer:
