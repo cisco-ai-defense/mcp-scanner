@@ -16,6 +16,8 @@
 
 # tests/test_scanner.py
 
+import logging
+
 import pytest
 import respx
 from unittest.mock import patch, AsyncMock, MagicMock
@@ -1415,8 +1417,10 @@ def test_should_fallback_to_initialize_covers_legacy_shapes(config):
     missing_http_session = _mcp_error(-32600, "Bad Request: Missing session ID")
     assert not scanner._should_fallback_to_initialize(missing_http_session)
     assert scanner._should_fallback_to_initialize(missing_http_session, legacy_http=True)
+    invalid_http_session = _mcp_error(-32600, "Bad Request: Invalid session ID")
+    assert not scanner._should_fallback_to_initialize(invalid_http_session)
     assert not scanner._should_fallback_to_initialize(
-        _mcp_error(-32600, "Bad Request: Invalid session ID"), legacy_http=True
+        invalid_http_session, legacy_http=True
     )
     unsupported_http_version = _mcp_error(
         -32600,
@@ -1427,8 +1431,22 @@ def test_should_fallback_to_initialize_covers_legacy_shapes(config):
     assert scanner._should_fallback_to_initialize(
         unsupported_http_version, legacy_http=True
     )
+    unsupported_content_type = _mcp_error(
+        -32600, "Bad Request: Unsupported Content-Type"
+    )
+    assert not scanner._should_fallback_to_initialize(unsupported_content_type)
     assert not scanner._should_fallback_to_initialize(
-        _mcp_error(-32600, "Bad Request: Unsupported Content-Type"), legacy_http=True
+        unsupported_content_type, legacy_http=True
+    )
+    version_with_data = SimpleNamespace(
+        code=-32600,
+        error=SimpleNamespace(
+            message="Bad Request: Unsupported protocol version: 2026-07-28",
+            data={"supported": ["2025-11-25"]},
+        ),
+    )
+    assert not scanner._should_fallback_to_initialize(
+        version_with_data, legacy_http=True
     )
     assert not scanner._should_fallback_to_initialize(
         _mcp_error(-32602, "params._meta is invalid"), legacy_stdio=True
@@ -1448,6 +1466,328 @@ def test_should_fallback_to_initialize_covers_legacy_shapes(config):
     assert not scanner._should_fallback_to_initialize(
         _mcp_error(-32603, "Internal error")
     )
+
+
+STATELESS_HTTP_DISCOVER_REJECTION = (
+    "Bad Request: Unsupported protocol version: 2026-07-28. "
+    "Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        STATELESS_HTTP_DISCOVER_REJECTION,
+        "Bad Request: Missing session ID",
+    ],
+)
+def test_should_fallback_to_initialize_on_legacy_http_rejection(config, message):
+    scanner = Scanner(config)
+    error = _mcp_error(-32600, message)
+
+    assert scanner._should_fallback_to_initialize(error, legacy_http=True)
+
+
+@pytest.mark.parametrize(
+    "code, message",
+    [
+        (-32020, "Header mismatch: Mcp-Method does not match body"),
+        (-32021, "Missing required client capability: sampling"),
+    ],
+)
+def test_should_fallback_to_initialize_rejects_modern_http_errors(
+    config, code, message
+):
+    scanner = Scanner(config)
+
+    assert not scanner._should_fallback_to_initialize(
+        _mcp_error(code, message), legacy_http=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_mcp_error(-32001, "Request timed out"), False),
+        (_mcp_error(-32602, "params._meta is invalid"), False),
+        (_mcp_error(-32603, "Internal error"), False),
+        (_mcp_error(-32603, "unsupported internal failure"), False),
+        (Exception("discover failed"), False),
+        (
+            SimpleNamespace(error={"code": -32020, "message": "unsupported header"}),
+            False,
+        ),
+        (
+            SimpleNamespace(
+                error={"code": -32021, "message": "unsupported capability"}
+            ),
+            False,
+        ),
+        (_mcp_error(32600, "Session terminated"), True),
+        (_mcp_error(32600, "Invalid request"), False),
+    ],
+    ids=[
+        "request-timeout",
+        "invalid-params-http",
+        "internal-error",
+        "internal-error-unsupported-text",
+        "no-code",
+        "dict-32020",
+        "dict-32021",
+        "session-terminated",
+        "32600-other-message",
+    ],
+)
+def test_should_fallback_to_initialize_narrow_legacy_http(config, error, expected):
+    scanner = Scanner(config)
+
+    assert scanner._should_fallback_to_initialize(error, legacy_http=True) is expected
+
+
+@pytest.mark.asyncio
+async def test_negotiate_falls_back_for_stateless_http_server(config):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.discover = AsyncMock(
+        side_effect=_mcp_error(-32600, STATELESS_HTTP_DISCOVER_REJECTION)
+    )
+    init_result = SimpleNamespace(protocol_version="2025-11-25")
+    session.initialize = AsyncMock(return_value=init_result)
+
+    result = await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    assert result is init_result
+    session.initialize.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_negotiate_chains_discover_error_when_fallback_initialize_fails(config):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    discover_error = _mcp_error(-32600, STATELESS_HTTP_DISCOVER_REJECTION)
+    init_error = _mcp_error(-32603, "Internal error")
+    session.discover = AsyncMock(side_effect=discover_error)
+    session.initialize = AsyncMock(side_effect=init_error)
+
+    with pytest.raises(McpError) as raised:
+        await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    assert str(raised.value) == "Internal error"
+    assert raised.value.discover_message == str(discover_error)
+    assert raised.value.__cause__ is discover_error
+
+    from mcpscanner.cli import _display_scan_error
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert "Internal error" in str(printed[0])
+    assert STATELESS_HTTP_DISCOVER_REJECTION in str(printed[0])
+
+
+@pytest.mark.asyncio
+async def test_scan_remote_tools_error_log_omits_discover_text(
+    config, caplog, monkeypatch
+):
+    """The CLI panel keeps the discover text. The ERROR log does not."""
+    from mcpscanner.cli import _display_scan_error
+    from mcpscanner.core.models import AnalyzerEnum
+
+    scanner = Scanner(config)
+    secret = "token=SECRET"
+    session = AsyncMock()
+    session.discover = AsyncMock(
+        side_effect=_mcp_error(
+            -32600,
+            "Bad Request: Unsupported protocol version: " + secret,
+        )
+    )
+    session.initialize = AsyncMock(side_effect=_mcp_error(-32603, "Internal error"))
+
+    async def fail_session(*args, **kwargs):
+        await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    monkeypatch.setattr(scanner, "_get_mcp_session", fail_session)
+    monkeypatch.setattr(scanner, "_close_mcp_session", AsyncMock())
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.ERROR, logger="mcpscanner.core.scanner"):
+        with pytest.raises(McpError) as raised:
+            await scanner.scan_remote_server_tools(
+                "http://127.0.0.1:9/mcp", analyzers=[AnalyzerEnum.YARA]
+            )
+
+    error_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
+    assert error_logs
+    assert all(secret not in message for message in error_logs)
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert secret in str(printed[0])
+
+
+@pytest.mark.asyncio
+async def test_connection_wrapper_panel_keeps_discover_message(
+    config, caplog, monkeypatch
+):
+    """MCPConnectionError wraps the initialize error and drops discover_message."""
+    from mcpscanner.cli import _display_scan_error
+
+    scanner = Scanner(config)
+    secret = "token=SECRET"
+    init_error = _mcp_error(-32603, "connection reset")
+    init_error.discover_message = secret
+
+    async def negotiate(session, legacy_stdio=False, legacy_http=False):
+        raise init_error
+
+    monkeypatch.setattr(scanner, "_negotiate_mcp_session", negotiate)
+    mock_httpx = MagicMock()
+    mock_httpx.is_closed = False
+    mock_httpx.aclose = AsyncMock()
+    mock_context = AsyncMock()
+    mock_context.__aenter__.return_value = (AsyncMock(), AsyncMock(), None)
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.create_mcp_http_client", lambda *a, **k: mock_httpx
+    )
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.streamable_http_client", lambda *a, **k: mock_context
+    )
+    monkeypatch.setattr(
+        "mcpscanner.core.scanner.ClientSession", lambda *a, **k: AsyncMock()
+    )
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.ERROR, logger="mcpscanner.core.scanner"):
+        with pytest.raises(MCPConnectionError) as raised:
+            await scanner.scan_remote_server_tools(
+                "http://127.0.0.1:9/mcp", analyzers=[AnalyzerEnum.YARA]
+            )
+
+    assert secret not in str(raised.value)
+    assert all(
+        secret not in record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    )
+
+    printed = []
+
+    class _Out:
+        def print(self, panel, **kwargs):
+            printed.append(panel.renderable)
+
+    _display_scan_error(raised.value, out=_Out())
+    assert secret in str(printed[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code, message",
+    [
+        (-32022, "Unsupported protocol version"),
+        (-32601, "Method not found"),
+    ],
+)
+async def test_negotiate_preexisting_fallbacks_do_not_warn(
+    config, caplog, monkeypatch, code, message
+):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.discover = AsyncMock(side_effect=_mcp_error(code, message))
+    session.initialize = AsyncMock(
+        return_value=SimpleNamespace(protocol_version="2025-11-25")
+    )
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.DEBUG, logger="mcpscanner.core.scanner"):
+        result = await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    assert result.protocol_version == "2025-11-25"
+    session.initialize.assert_awaited_once()
+    scanner_records = [
+        record for record in caplog.records if record.name == "mcpscanner.core.scanner"
+    ]
+    assert not any(record.levelno >= logging.WARNING for record in scanner_records)
+    fallback_debug = [
+        record.getMessage()
+        for record in scanner_records
+        if record.levelno == logging.DEBUG
+        and "falling back to initialize()" in record.getMessage()
+    ]
+    assert fallback_debug == [
+        f"server/discover unavailable over HTTP (code={code}), "
+        "falling back to initialize()"
+    ]
+    assert message not in fallback_debug[0]
+
+
+@pytest.mark.asyncio
+async def test_negotiate_http_warning_logs_code_not_server_message(
+    config, caplog, monkeypatch
+):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    session.discover = AsyncMock(
+        side_effect=_mcp_error(-32600, STATELESS_HTTP_DISCOVER_REJECTION)
+    )
+    session.initialize = AsyncMock(
+        return_value=SimpleNamespace(protocol_version="2025-11-25")
+    )
+    scanner_logger = logging.getLogger("mcpscanner.core.scanner")
+    monkeypatch.setattr(scanner_logger, "propagate", True)
+
+    with caplog.at_level(logging.WARNING, logger="mcpscanner.core.scanner"):
+        await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "mcpscanner.core.scanner"
+        and record.levelno >= logging.WARNING
+    ]
+    assert warnings == [
+        "Legacy-shaped server/discover rejection over HTTP "
+        "(code=-32600); trying initialize()"
+    ]
+    assert STATELESS_HTTP_DISCOVER_REJECTION not in warnings[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code, message",
+    [
+        (-32020, "Header mismatch: Mcp-Method does not match body"),
+        (-32021, "Missing required client capability: sampling"),
+    ],
+)
+async def test_negotiate_preserves_modern_http_discover_error(config, code, message):
+    scanner = Scanner(config)
+    session = AsyncMock()
+    error = _mcp_error(code, message)
+    session.discover = AsyncMock(side_effect=error)
+
+    with pytest.raises(McpError) as raised:
+        await scanner._negotiate_mcp_session(session, legacy_http=True)
+
+    assert raised.value is error
+    session.initialize.assert_not_called()
 
 
 @pytest.mark.asyncio
