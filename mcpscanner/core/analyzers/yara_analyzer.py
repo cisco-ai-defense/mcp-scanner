@@ -103,6 +103,23 @@ _CONFUSABLE_LETTERS = {
     "\u03a7": "X",
 }
 
+# Apostrophes that word processors, phones and language models write in place
+# of the ASCII one. Rules spell contractions with "'", so "don\u2019t" has to
+# be read as "don't".
+_TYPOGRAPHIC_APOSTROPHES = str.maketrans(
+    {
+        "\u2018": "'",  # left single quotation mark
+        "\u2019": "'",  # right single quotation mark
+        "\u201b": "'",  # single high-reversed-9 quotation mark
+        "\u02bc": "'",  # modifier letter apostrophe
+    }
+)
+
+
+def _fold_apostrophes(content: str) -> str:
+    """Return ``content`` with typographic apostrophes written as ASCII."""
+    return content.translate(_TYPOGRAPHIC_APOSTROPHES)
+
 
 def _normalize_for_matching(
     content: str,
@@ -236,6 +253,11 @@ def _matching_variants(
     (they change how an emoji renders) and the same readings are repeated with
     them treated as invisible characters, so "ig\\ufe0fnore" is matched as
     "ignore" without changing how visible text is scanned.
+
+    Each reading is also matched with typographic apostrophes folded to ASCII,
+    so "don\\u2019t" is read as "don't". The unfolded reading is kept because
+    an ASCII apostrophe ends a quoted string in some rules, and folding alone
+    would cut "LOAD_FILE('/etc/a\\u2019.passwd')" short.
     """
     variants = [content]
     candidates = []
@@ -253,8 +275,9 @@ def _matching_variants(
     if vocabulary:
         candidates.append(_merge_by_vocabulary(content, vocabulary))
     for candidate in candidates:
-        if candidate not in variants:
-            variants.append(candidate)
+        for reading in (candidate, _fold_apostrophes(candidate)):
+            if reading not in variants:
+                variants.append(reading)
     return variants
 
 
