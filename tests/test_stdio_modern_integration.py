@@ -19,6 +19,9 @@ from mcpscanner.core.models import AnalyzerEnum
 from tests.test_scanner import _mcp_error
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "stdio_echo_server.py"
+SLOW_START_FIXTURE = (
+    Path(__file__).resolve().parent / "fixtures" / "stdio_slow_start_server.py"
+)
 LEGACY_INVALID_PARAMS_FIXTURE = (
     Path(__file__).resolve().parent
     / "fixtures"
@@ -105,6 +108,25 @@ async def test_stdio_legacy_invalid_params_falls_back_on_real_transport(config):
     try:
         assert session.protocol_version == "2025-11-25"
         assert session.initialize_result is not None
+        tools = await session.list_tools()
+        assert [tool.name for tool in tools.tools] == ["echo_tool"]
+    finally:
+        await scanner._close_mcp_session(ctx, session)
+
+
+@pytest.mark.asyncio
+async def test_stdio_timeout_covers_slow_server_start(config, monkeypatch):
+    """A server that answers after the SDK's discover timeout still connects
+    while the stdio timeout has time left (uvx/npx installing dependencies)."""
+    import mcp.client.session as mcp_client_session
+
+    monkeypatch.setattr(mcp_client_session, "DISCOVER_TIMEOUT_SECONDS", 0.5)
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=[str(SLOW_START_FIXTURE), "2"])
+
+    ctx, session = await scanner._get_stdio_session(server, timeout=30)
+    try:
+        assert session.protocol_version == "2026-07-28"
         tools = await session.list_tools()
         assert [tool.name for tool in tools.tools] == ["echo_tool"]
     finally:
