@@ -678,20 +678,35 @@ def analysis_scan_status(analyzer: Any, findings: Sequence[Any]) -> str:
     The analyzer is duck-typed: any object exposing
     ``alignment_orchestrator.get_statistics()`` and/or an
     ``analysis_errors`` int works, which covers both the Python and JS
-    behavioural analyzers. Reading the stats is wrapped defensively so a
-    bookkeeping glitch can't crash a scan, but a glitch there still lets
-    the ``analysis_errors`` tally (read separately) drive the decision.
+    behavioural analyzers. An analyzer whose ``alignment_orchestrator``
+    attribute is explicitly ``None`` is in pattern-only
+    (``--no-alignment``) mode: there is no LLM stage to tally, so only
+    ``analysis_errors`` drives the decision. Reading the stats is wrapped
+    defensively so a bookkeeping glitch can't crash a scan, but a glitch
+    there still lets the ``analysis_errors`` tally (read separately)
+    drive the decision.
     """
     if findings:
         return "completed"
     error_tally = 0
     stats_ok = False
-    try:
-        stats = analyzer.alignment_orchestrator.get_statistics()
-        error_tally += int(stats.get("skipped_error", 0))
-        stats_ok = True
-    except Exception:  # noqa: BLE001 - never let stats bookkeeping fail a scan
-        pass
+    # ``hasattr`` distinguishes the pattern-only (``--no-alignment``) mode,
+    # where ``alignment_orchestrator`` is explicitly ``None``, from analyzer
+    # objects that do not expose the attribute at all — the latter still
+    # fail closed below.
+    if hasattr(analyzer, "alignment_orchestrator"):
+        orchestrator = analyzer.alignment_orchestrator
+        if orchestrator is None:
+            # No LLM stage, so no statistics to read; the
+            # ``analysis_errors`` tally below alone drives the decision.
+            stats_ok = True
+        else:
+            try:
+                stats = orchestrator.get_statistics()
+                error_tally += int(stats.get("skipped_error", 0))
+                stats_ok = True
+            except Exception:  # noqa: BLE001 - never let stats bookkeeping fail a scan
+                pass
     try:
         error_tally += int(getattr(analyzer, "analysis_errors", 0) or 0)
     except (TypeError, ValueError):  # pragma: no cover - defensive

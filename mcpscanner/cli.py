@@ -388,6 +388,20 @@ def _infer_behavioral_threat_classification(
     return None
 
 
+def _analyzer_result_key(finding: Any) -> str:
+    """Map the analyzer that produced a finding to its result-section key.
+
+    Behavioral alignment findings stay under ``behavioral_analyzer``.
+    YARA pattern-scan findings produced by ``behavioral --no-alignment``
+    are reported under ``yara_analyzer``, matching the section keys the
+    remote/stdio scans use, so ``--analyzer-filter`` keeps working.
+    """
+    name = str(getattr(finding, "analyzer", "") or "behavioral").lower()
+    if not name.endswith("_analyzer"):
+        name = f"{name}_analyzer"
+    return name
+
+
 def _build_behavioral_results(
     analyzer: Any,
     findings: List[Any],
@@ -460,20 +474,40 @@ def _build_behavioral_results(
             )
             is_safe_row = max_severity == "SAFE"
 
-            analyzer_finding: Dict[str, Any] = {
-                "severity": max_severity,
-                "threat_summary": cli_findings[0].summary,
-                "threat_names": sorted(
-                    {f.threat_category for f in cli_findings if f.threat_category}
-                ),
-                "total_findings": len(cli_findings),
-                "source_file": source_file,
-                "mcp_taxonomies": mcp_taxonomies,
-            }
-            if threat_vuln_classification:
-                analyzer_finding["threat_vulnerability_classification"] = (
-                    threat_vuln_classification
+            # Split into one section per producing analyzer: in
+            # ``--no-alignment`` mode the findings come from the YARA
+            # pattern scan (``analyzer == "YARA"``) and must be reported
+            # under ``yara_analyzer`` so the output is honest about which
+            # engine produced the row and ``--analyzer-filter`` can show
+            # it. Normal scans produce a single ``behavioral_analyzer``
+            # section, exactly as before.
+            findings_by_analyzer: Dict[str, List[Any]] = {}
+            for finding in cli_findings:
+                findings_by_analyzer.setdefault(_analyzer_result_key(finding), []).append(
+                    finding
                 )
+
+            analyzer_findings: Dict[str, Dict[str, Any]] = {}
+            for analyzer_key, group in findings_by_analyzer.items():
+                group_max_severity = max(
+                    (f.severity for f in group),
+                    key=lambda s: severity_order.get(s, 0),
+                )
+                analyzer_finding: Dict[str, Any] = {
+                    "severity": group_max_severity,
+                    "threat_summary": group[0].summary,
+                    "threat_names": sorted(
+                        {f.threat_category for f in group if f.threat_category}
+                    ),
+                    "total_findings": len(group),
+                    "source_file": source_file,
+                    "mcp_taxonomies": mcp_taxonomies,
+                }
+                if threat_vuln_classification:
+                    analyzer_finding["threat_vulnerability_classification"] = (
+                        threat_vuln_classification
+                    )
+                analyzer_findings[analyzer_key] = analyzer_finding
 
             results.append(
                 {
@@ -481,7 +515,7 @@ def _build_behavioral_results(
                     "tool_description": f"MCP function from {display_name}",
                     "status": "completed",
                     "is_safe": is_safe_row,
-                    "findings": {"behavioral_analyzer": analyzer_finding},
+                    "findings": analyzer_findings,
                 }
             )
         else:
@@ -1499,6 +1533,15 @@ async def main():
     p_behavioral.add_argument(
         "source_path",
         help="Path to MCP server source code file or directory",
+    )
+    p_behavioral.add_argument(
+        "--no-alignment",
+        action="store_true",
+        help=(
+            "Skip LLM alignment verification (no MCP_SCANNER_LLM_API_KEY "
+            "needed) and run YARA pattern detection over the extracted MCP "
+            "tool source instead"
+        ),
     )
     p_behavioral.add_argument(
         "--output",
@@ -2598,7 +2641,17 @@ async def main():
 
             from mcpscanner.core.analyzers.behavioral import BehavioralCodeAnalyzer
 
-            analyzer = BehavioralCodeAnalyzer(cfg)
+            # --no-alignment: pattern-only source scan, no LLM provider key
+            # needed (issue #170). The YARA ruleset still runs over the
+            # extracted MCP tool source.
+            no_alignment = getattr(args, "no_alignment", False)
+            analyzer = BehavioralCodeAnalyzer(cfg, no_alignment=no_alignment)
+            if no_alignment:
+                print(
+                    "Note: --no-alignment skips LLM alignment verification; "
+                    "running YARA pattern detection on extracted MCP tools.",
+                    file=sys.stderr,
+                )
 
             source_path = args.source_path
 
@@ -2655,12 +2708,23 @@ async def main():
                     filtered_results.append(result)
                     continue
 
-                analyzer_data = result.get("findings", {}).get(
-                    "behavioral_analyzer", {}
-                )
+                # Check every analyzer section: in ``--no-alignment`` mode
+                # the row's classification sits under ``yara_analyzer``
+                # (YARA pattern-scan findings), not ``behavioral_analyzer``.
+                classifications = [
+                    str(
+                        (section or {}).get(
+                            "threat_vulnerability_classification"
+                        )
+                        or ""
+                    ).upper()
+                    for section in result.get("findings", {}).values()
+                ]
                 classification = (
-                    analyzer_data.get("threat_vulnerability_classification") or ""
-                ).upper()
+                    "THREAT"
+                    if "THREAT" in classifications
+                    else (classifications[0] if classifications else "")
+                )
 
                 if classification == "THREAT":
                     filtered_results.append(result)
