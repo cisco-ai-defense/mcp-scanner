@@ -947,10 +947,10 @@ class ReportGenerator:
                 ]
                 severity_text = get_highest_severity(severities)
                 severity_emoji = severity_emojis.get(severity_text, "🟣")
-                overall_severity = f"{severity_emoji} {severity_text}"[:8]
+                overall_severity = f"{severity_emoji} {severity_text}"[:10]
             else:
                 severity_emoji = severity_emojis.get(status, "🟣")
-                overall_severity = f"{severity_emoji} {status}"[:8]
+                overall_severity = f"{severity_emoji} {status}"[:10]
 
             if self.is_vuln_pkg_scan:
                 pkg_name = result.get("package_name", result.get("tool_name", "Unknown"))[:23]
@@ -965,14 +965,14 @@ class ReportGenerator:
                 file_name = result.get("tool_name", "Unknown")[:28]
                 row = f"{scan_target_source:<30} {file_name:<30} {status:<10} {vt_severity:<15} {overall_severity:<10}"
             elif has_config_results:
-                api_severity = get_analyzer_status("api_analyzer")[:6]
-                yara_severity = get_analyzer_status("yara_analyzer")[:6]
-                llm_severity = get_analyzer_status("llm_analyzer")[:6]
+                api_severity = get_analyzer_status("api_analyzer")[:7]
+                yara_severity = get_analyzer_status("yara_analyzer")[:7]
+                llm_severity = get_analyzer_status("llm_analyzer")[:7]
                 row = f"{scan_target_source:<20} {target_server:<20} {tool_name:<18} {status:<10} {api_severity:<8} {yara_severity:<8} {llm_severity:<8} {overall_severity:<10}"
             else:
-                api_severity = get_analyzer_status("api_analyzer")[:6]
-                yara_severity = get_analyzer_status("yara_analyzer")[:6]
-                llm_severity = get_analyzer_status("llm_analyzer")[:6]
+                api_severity = get_analyzer_status("api_analyzer")[:7]
+                yara_severity = get_analyzer_status("yara_analyzer")[:7]
+                llm_severity = get_analyzer_status("llm_analyzer")[:7]
                 row = f"{scan_target_source:<30} {tool_name:<20} {status:<10} {api_severity:<8} {yara_severity:<8} {llm_severity:<8} {overall_severity:<10}"
             output.append(row)
 
