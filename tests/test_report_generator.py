@@ -569,6 +569,45 @@ class TestResultsToJson:
         assert api_findings["total_findings"] == 1
         assert "test_category" in api_findings["threat_names"]
 
+    @pytest.mark.asyncio
+    async def test_results_to_json_keeps_info_severity(self):
+        """An analyzer whose only findings are INFO is INFO, not SAFE, so
+        --severity-filter info and the severity views can list it."""
+        finding = SecurityFinding(
+            "INFO",
+            "Missing timeout hint",
+            "READINESS",
+            "readiness",
+            {"threat_type": "readiness"},
+        )
+        result = ToolScanResult(
+            "info_tool", "Info tool", "completed", ["READINESS"], [finding]
+        )
+
+        json_results = await results_to_json([result])
+
+        readiness = json_results[0]["findings"]["readiness_analyzer"]
+        assert readiness["severity"] == "INFO"
+        assert readiness["total_findings"] == 1
+
+        output = ReportGenerator({"scan_results": json_results}).format_output(
+            OutputFormat.SUMMARY, severity_filter=SeverityFilter.INFO
+        )
+        assert "info_tool" in output
+
+    @pytest.mark.asyncio
+    async def test_results_to_json_rolls_up_highest_severity(self):
+        """The analyzer severity is the highest of its findings, in any order."""
+        findings = [
+            SecurityFinding(level, f"{level} finding", "YARA", "cat", {})
+            for level in ("INFO", "MEDIUM", "LOW", "INFO")
+        ]
+        result = ToolScanResult("tool", "Tool", "completed", ["YARA"], findings)
+
+        json_results = await results_to_json([result])
+
+        assert json_results[0]["findings"]["yara_analyzer"]["severity"] == "MEDIUM"
+
 
 class TestReportGeneratorNegativeFlows:
     """Test negative flows and edge cases for ReportGenerator."""
