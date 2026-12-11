@@ -55,6 +55,35 @@ export MCP_SCANNER_LLM_MODEL="azure/gpt-4.1"
 
 See [LLM Providers](llm-providers.md) for complete configuration options.
 
+### Pattern-Only Mode (`--no-alignment`)
+
+The alignment layer needs an LLM provider key, which is not always available: CI
+pipelines often have no secrets, and teams may not want to pay for LLM calls per
+scan. Pass `--no-alignment` to skip alignment verification entirely and run the
+YARA ruleset over the extracted MCP tool text (docstrings, function source and
+string literals) instead:
+
+```bash
+# No MCP_SCANNER_LLM_API_KEY needed; no LLM calls are made.
+mcp-scanner behavioral /path/to/mcp_server.py --no-alignment
+```
+
+What changes in the output:
+
+- Pattern matches are reported per tool under the `yara_analyzer` section
+  (the same key remote/stdio scans use), so
+  `mcp-scanner --analyzer-filter yara_analyzer behavioral /path --no-alignment`
+  shows only the flagged tools.
+- Tools with no pattern match come back `SAFE` with
+  `analysis_status: "alignment_skipped"` in their finding details: the scan
+  checked patterns, not docstring/behavior alignment.
+
+What it does not do: detect semantic mismatches between what a tool claims and
+what it does — that comparison is the LLM's job. Pattern-only mode is the
+detection half of the analyzer (hidden instructions, credential exposure,
+injection keywords in tool source), and is meant for offline/CI use where a
+full alignment scan is not possible.
+
 ## Output Formats
 
 The Behavioral Analyzer supports multiple output formats:
