@@ -1281,3 +1281,91 @@ class TestStaticSubcommandAnalyzerCoverage:
         err = capsys.readouterr().err
         assert "prompt_defense analyzer is not supported by the static" in err
         assert "yara analyzer is not supported" not in err
+
+
+class TestAnalyzerFilterChoices:
+    """--analyzer-filter must accept the result key of every analyzer."""
+
+    OLD_CHOICES = {
+        "api_analyzer",
+        "yara_analyzer",
+        "llm_analyzer",
+        "behavioral_analyzer",
+        "virustotal_analyzer",
+        "vulnerable_package_analyzer",
+        "schema_analyzer",
+    }
+
+    @staticmethod
+    def _finding(analyzer: str, summary: str) -> SecurityFinding:
+        return SecurityFinding(
+            severity="HIGH",
+            summary=summary,
+            analyzer=analyzer,
+            threat_category="TEST",
+            details={},
+        )
+
+    def test_existing_choices_are_kept(self):
+        from mcpscanner.cli import ANALYZER_FILTER_CHOICES
+
+        assert self.OLD_CHOICES <= set(ANALYZER_FILTER_CHOICES)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("label", ["READINESS", "PromptDefense"])
+    async def test_result_keys_written_by_analyzers_are_choices(self, label):
+        """The scanner labels these findings READINESS / PromptDefense."""
+        from mcpscanner.cli import ANALYZER_FILTER_CHOICES
+        from mcpscanner.core.report_generator import results_to_json
+
+        result = ToolScanResult(
+            tool_name="t",
+            tool_description="d",
+            status="completed",
+            analyzers=[label],
+            findings=[self._finding(label, "finding")],
+        )
+        [row] = await results_to_json([result])
+
+        assert set(row["findings"]) <= set(ANALYZER_FILTER_CHOICES)
+
+    @pytest.mark.asyncio
+    async def test_readiness_filter_is_accepted_and_applied(self, capsys):
+        from mcpscanner.cli import main
+
+        results = [
+            ToolScanResult(
+                tool_name="do_it",
+                tool_description="x",
+                status="completed",
+                analyzers=["YARA", "READINESS"],
+                findings=[
+                    self._finding("YARA", "yara-only finding"),
+                    self._finding("READINESS", "readiness-only finding"),
+                ],
+            )
+        ]
+        with patch("mcpscanner.cli.Scanner") as mock_scanner_class:
+            mock_scanner = AsyncMock()
+            mock_scanner.scan_remote_server_tools.return_value = results
+            mock_scanner_class.return_value = mock_scanner
+
+            test_args = [
+                "mcp-scanner",
+                "--analyzers",
+                "yara,readiness",
+                "--analyzer-filter",
+                "readiness_analyzer",
+                "--format",
+                "by_analyzer",
+                "--server-url",
+                "https://test.com",
+            ]
+            with patch("sys.argv", test_args):
+                await main()
+
+        out = capsys.readouterr().out
+        assert "READINESS ANALYZER" in out
+        assert "readiness-only finding" in out
+        assert "YARA ANALYZER" not in out
+        assert "yara-only finding" not in out
