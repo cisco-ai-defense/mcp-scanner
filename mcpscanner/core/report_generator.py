@@ -990,6 +990,7 @@ class ReportGenerator:
                 "UNKNOWN": 0,
                 "MEDIUM": 0,
                 "LOW": 0,
+                "INFO": 0,
                 "SAFE": 0,
             },
             "analyzer_stats": {

@@ -1119,3 +1119,38 @@ def test_severity_filter_info_keeps_only_info_findings(format_type):
 
     assert "info_tool" in output
     assert "high_tool" not in output
+
+
+def test_statistics_count_info_severity():
+    """Readiness and prompt-defense report INFO findings; the severity
+    breakdown must count them instead of dropping them."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "info_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "readiness_analyzer": {
+                            "severity": "INFO",
+                            "total_findings": 1,
+                            "threat_summary": "No validation constraints",
+                        },
+                        "yara_analyzer": {
+                            "severity": "SAFE",
+                            "total_findings": 0,
+                            "threat_summary": "No threats detected",
+                        },
+                    },
+                },
+            ],
+        }
+    )
+
+    counts = report.get_statistics()["severity_counts"]
+
+    assert counts["INFO"] == 1
+    assert counts["SAFE"] == 1
+    assert sum(counts.values()) == 2
