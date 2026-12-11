@@ -83,18 +83,11 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
             )
             if threat_type not in findings_by_analyzer[analyzer]["threat_names"]:
                 findings_by_analyzer[analyzer]["threat_names"].append(threat_type)
-            if finding.severity == "HIGH":
-                findings_by_analyzer[analyzer]["severity"] = "HIGH"
-            elif (
-                findings_by_analyzer[analyzer]["severity"] != "HIGH"
-                and finding.severity == "MEDIUM"
-            ):
-                findings_by_analyzer[analyzer]["severity"] = "MEDIUM"
-            elif (
-                findings_by_analyzer[analyzer]["severity"] in ["SAFE", "LOW"]
-                and finding.severity == "LOW"
-            ):
-                findings_by_analyzer[analyzer]["severity"] = "LOW"
+            # Roll up with the shared ordering so INFO findings are not reported
+            # as SAFE (the API response uses the same helper).
+            findings_by_analyzer[analyzer]["severity"] = get_highest_severity(
+                [findings_by_analyzer[analyzer]["severity"], finding.severity]
+            )
 
             # Collect MCP Taxonomy from all findings
             if "mcp_taxonomies" not in findings_by_analyzer[analyzer]:
