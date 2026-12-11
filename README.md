@@ -524,6 +524,14 @@ mcp-scanner behavioral /path/to/mcp_server.py --format detailed
 mcp-scanner behavioral /path/to/mcp_server.py --output results.json --format raw
 ```
 
+**Pattern-only mode (no LLM key):** pass `--no-alignment` to skip the LLM-powered alignment checking and run the YARA ruleset over the extracted MCP tool source instead. This needs no `MCP_SCANNER_LLM_API_KEY` and no per-scan LLM spend, which makes it usable in CI pipelines that want pattern detection only:
+
+```bash
+mcp-scanner behavioral /path/to/mcp_server.py --no-alignment
+```
+
+Pattern-scan findings are reported under `yara_analyzer` (show them alone with `--analyzer-filter yara_analyzer`); tools with no pattern match are reported as safe with alignment verification marked as skipped.
+
 
 See [Behavioral Scanning Documentation](https://github.com/cisco-ai-defense/mcp-scanner/tree/main/docs/behavioral-scanning.md) for complete technical details.
 
