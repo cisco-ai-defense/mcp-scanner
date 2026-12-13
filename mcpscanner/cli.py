@@ -34,7 +34,7 @@ import re
 import sys
 import time
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from rich.console import Console
 from rich.markup import escape
@@ -166,6 +166,13 @@ def _safety_status_icon(is_safe: Optional[bool]) -> str:
 _TERMINAL_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+def _escape_control_chars(text: str) -> str:
+    """Return ``text`` with terminal control characters written as ``\\xNN``."""
+    if _TERMINAL_CONTROL_CHARS.search(text) is None:
+        return text
+    return _TERMINAL_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
 def _terminal_safe(value: Any) -> Any:
     """Return scan data with terminal control characters written as ``\\xNN``.
 
@@ -176,19 +183,34 @@ def _terminal_safe(value: Any) -> Any:
     every C1 control character is replaced with its ``\\xNN`` form, which
     keeps it visible without the terminal acting on it. Strings in dicts,
     lists and tuples are converted in a copy; strings without control
-    characters and other values are returned unchanged.
+    characters and other values are returned unchanged. Nested data is walked
+    with an explicit stack, so deeply nested results cannot exceed the
+    recursion limit.
     """
-    if isinstance(value, str):
-        if _TERMINAL_CONTROL_CHARS.search(value) is None:
-            return value
-        return _TERMINAL_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", value)
-    if isinstance(value, dict):
-        return {_terminal_safe(k): _terminal_safe(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_terminal_safe(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_terminal_safe(item) for item in value)
-    return value
+    root = [value]
+    pending: List[Tuple[Any, Any]] = [(root, 0)]
+    tuples: List[Tuple[Any, Any]] = []
+    while pending:
+        parent, key = pending.pop()
+        item = parent[key]
+        if isinstance(item, str):
+            parent[key] = _escape_control_chars(item)
+        elif isinstance(item, dict):
+            copy = {
+                _escape_control_chars(k) if isinstance(k, str) else k: v
+                for k, v in item.items()
+            }
+            parent[key] = copy
+            pending.extend((copy, k) for k in copy)
+        elif isinstance(item, (list, tuple)):
+            copy = list(item)
+            parent[key] = copy
+            pending.extend((copy, index) for index in range(len(copy)))
+            if isinstance(item, tuple):
+                tuples.append((parent, key))
+    for parent, key in reversed(tuples):
+        parent[key] = tuple(parent[key])
+    return root[0]
 
 
 def _parse_custom_headers(header_list: Optional[List[str]]) -> Dict[str, str]:

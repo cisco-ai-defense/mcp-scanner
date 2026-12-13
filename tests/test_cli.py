@@ -227,6 +227,23 @@ class TestTerminalSafe:
         assert safe == {"a\\x1b": ["x\\x1by", ("z\\x1b", 3)], "n": None}
         assert data == {"a\x1b": ["x\x1by", ("z\x1b", 3)], "n": None}
 
+    def test_nested_tuples_stay_tuples(self):
+        assert _terminal_safe(("a\x1b", ("b\x1b", ["c\x1b"]))) == (
+            "a\\x1b",
+            ("b\\x1b", ["c\\x1b"]),
+        )
+
+    def test_deeply_nested_data_does_not_hit_the_recursion_limit(self):
+        data = "x\x1b"
+        for _ in range(5_000):
+            data = [{"k": data}]
+
+        safe = _terminal_safe(data)
+
+        for _ in range(5_000):
+            safe = safe[0]["k"]
+        assert safe == "x\\x1b"
+
     def test_values_without_control_characters_are_returned_unchanged(self):
         assert _terminal_safe(AnalyzerEnum.YARA) is AnalyzerEnum.YARA
         assert _terminal_safe(5) == 5
