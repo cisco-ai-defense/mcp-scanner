@@ -1074,3 +1074,48 @@ def test_severity_filter_relabels_filtered_partial_finding_as_incomplete():
     assert "Incomplete items: 1" in output
     assert "Unsafe items: 0" in output
     assert "partial_tool" in output
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [OutputFormat.SUMMARY, OutputFormat.BY_SEVERITY, OutputFormat.TABLE],
+)
+def test_severity_filter_info_keeps_only_info_findings(format_type):
+    """Readiness and prompt-defense report INFO findings; the INFO filter
+    must select them just as the other levels select theirs."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "info_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "readiness_analyzer": {
+                            "severity": "INFO",
+                            "total_findings": 1,
+                            "threat_summary": "No validation constraints",
+                        }
+                    },
+                },
+                {
+                    "tool_name": "high_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "HIGH",
+                            "total_findings": 1,
+                            "threat_summary": "Prompt injection",
+                        }
+                    },
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(format_type, severity_filter=SeverityFilter("info"))
+
+    assert "info_tool" in output
+    assert "high_tool" not in output

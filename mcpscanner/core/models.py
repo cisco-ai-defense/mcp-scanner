@@ -59,6 +59,7 @@ class SeverityFilter(str, Enum):
     UNKNOWN = "unknown"
     MEDIUM = "medium"
     LOW = "low"
+    INFO = "info"
     SAFE = "safe"
 
 

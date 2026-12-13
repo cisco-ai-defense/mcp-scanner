@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .base import BaseAnalyzer, SecurityFinding
+from .readiness.readiness_analyzer import ReadinessAnalyzer
 from .schema_reference_analyzer import SchemaReferenceAnalyzer
 from ..models import AnalyzerEnum
 from ...utils.logging_config import get_logger
@@ -42,6 +43,9 @@ def _normalize_mime_type(mime: Optional[str]) -> str:
     if not mime:
         return ""
     return mime.split(";", 1)[0].strip().lower()
+
+
+_HTML_TEXT_ATTRS = ("alt", "title", "content", "aria-label", "placeholder", "value")
 
 
 def _extract_html_text_if_needed(content: str, mime_type: Optional[str]) -> str:
@@ -75,8 +79,25 @@ def _extract_html_text_if_needed(content: str, mime_type: Optional[str]) -> str:
         )
         return content
     try:
+        from bs4 import Comment
+
         soup = BeautifulSoup(content, "html.parser")
-        return soup.get_text(separator="\n", strip=True)
+        # get_text() drops comments and attribute values, which a browser,
+        # an MCP client or an LLM reading the raw resource can still see.
+        hidden = [
+            str(c).strip()
+            for c in soup.find_all(string=lambda t: isinstance(t, Comment))
+        ]
+        for tag in soup.find_all(True):
+            for attr in _HTML_TEXT_ATTRS:
+                value = tag.get(attr)
+                if isinstance(value, str) and value.strip():
+                    hidden.append(value.strip())
+        return "\n".join(
+            part
+            for part in [soup.get_text(separator="\n", strip=True), *hidden]
+            if part
+        )
     except (ValueError, TypeError) as e:
         logger.warning(
             "Static-path HTML extraction failed (%s); using raw content. "
@@ -174,6 +195,18 @@ class StaticAnalyzer:
         }
         return name_map.get(analyzer.name, analyzer.name)
 
+    def _content_analyzers(self) -> List[BaseAnalyzer]:
+        """Analyzers that read a piece of text (description, parameters, ...).
+
+        The readiness analyzer checks a whole tool definition instead, so it
+        is run once per tool by ``scan_tools_file`` and not on each piece.
+        """
+        return [a for a in self.analyzers if not isinstance(a, ReadinessAnalyzer)]
+
+    def _tool_definition_analyzers(self) -> List[BaseAnalyzer]:
+        """Analyzers that check a complete tool definition (readiness)."""
+        return [a for a in self.analyzers if isinstance(a, ReadinessAnalyzer)]
+
     async def _analyze_content(
         self,
         content: str,
@@ -194,7 +227,7 @@ class StaticAnalyzer:
         """
         all_findings = []
 
-        for analyzer in self.analyzers if analyzers is None else analyzers:
+        for analyzer in self._content_analyzers() if analyzers is None else analyzers:
             analyzer_name = self._get_finding_analyzer_name(analyzer)
             try:
                 findings = await analyzer.analyze(content, context)
@@ -329,6 +362,25 @@ class StaticAnalyzer:
                     outcome=outcome,
                 )
                 all_findings.extend(params_findings)
+
+            # Readiness checks the whole definition (description, schema,
+            # annotations) in one go, so it runs once per tool rather than on
+            # each piece of text above.
+            definition_analyzers = self._tool_definition_analyzers()
+            if definition_analyzers:
+                definition_context = {
+                    "tool_name": tool_name,
+                    "content_type": "tool_definition",
+                    "tool_definition": tool_data,
+                }
+                all_findings.extend(
+                    await self._analyze_content(
+                        json.dumps(tool_data),
+                        definition_context,
+                        analyzers=definition_analyzers,
+                        outcome=outcome,
+                    )
+                )
 
             result = {
                 "tool_name": tool_name,
