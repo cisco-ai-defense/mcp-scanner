@@ -30,6 +30,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 import traceback
@@ -160,6 +161,34 @@ def _safety_status_icon(is_safe: Optional[bool]) -> str:
     if is_safe is False:
         return _status_marker("⚠️", "[UNSAFE]")
     return _status_marker("❌", "[UNKNOWN]")
+
+
+_TERMINAL_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _terminal_safe(value: Any) -> Any:
+    """Return scan data with terminal control characters written as ``\\xNN``.
+
+    Tool names, descriptions and other result fields come from the scanned
+    server. Printed as they are, an ANSI escape sequence in them can erase a
+    line or move the cursor, so the report on screen differs from what the
+    server sent. Every C0 control character except tab and newline, DEL, and
+    every C1 control character is replaced with its ``\\xNN`` form, which
+    keeps it visible without the terminal acting on it. Strings in dicts,
+    lists and tuples are converted in a copy; strings without control
+    characters and other values are returned unchanged.
+    """
+    if isinstance(value, str):
+        if _TERMINAL_CONTROL_CHARS.search(value) is None:
+            return value
+        return _TERMINAL_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", value)
+    if isinstance(value, dict):
+        return {_terminal_safe(k): _terminal_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_terminal_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_terminal_safe(item) for item in value)
+    return value
 
 
 def _parse_custom_headers(header_list: Optional[List[str]]) -> Dict[str, str]:
@@ -583,7 +612,7 @@ def _display_scan_error(
         # line break instead of narrower-than-necessary cropping.
         out.print(
             Panel(
-                f"{escape(str(exc))}{tips}",
+                f"{escape(_terminal_safe(str(exc)))}{tips}",
                 title="[bold red]Connection Error[/bold red]",
                 border_style="red",
             ),
@@ -592,7 +621,7 @@ def _display_scan_error(
         return
     out.print(
         Panel(
-            escape(str(exc)),
+            escape(_terminal_safe(str(exc))),
             title="[bold red]Error scanning server[/bold red]",
             border_style="red",
         ),
@@ -688,6 +717,7 @@ def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
         results: Scan results from the MCP Scanner API
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     console.print()
     console.rule("[bold]MCP Scanner Results[/bold]")
     console.print()
@@ -827,6 +857,7 @@ def display_prompt_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display prompt scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -868,6 +899,7 @@ def display_resource_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display resource scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -934,6 +966,7 @@ def display_prompt_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Prompt Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Prompts scanned: {len(results)}")
@@ -1024,6 +1057,7 @@ def display_resource_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Resource Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Resources found: {len(results)}")
@@ -1125,6 +1159,7 @@ def display_instructions_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display instructions scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -1190,6 +1225,7 @@ def display_instructions_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Instructions Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Instructions scanned: {len(results)}")
@@ -3164,7 +3200,7 @@ async def main():
             severity_filter=severity_filter,
             show_safe=not args.hide_safe,
         )
-        print(formatted_output)
+        print(_terminal_safe(formatted_output))
 
     elif args.raw:
         print(json.dumps(results, indent=2))
@@ -3213,7 +3249,8 @@ async def main():
                 "requested_analyzers": [AnalyzerEnum.VULNERABLE_PACKAGE],
             }
             formatter = ReportGenerator(results_dict)
-            print(formatter.format_output(format_type=OutputFormat.DETAILED))
+            report = formatter.format_output(format_type=OutputFormat.DETAILED)
+            print(_terminal_safe(report))
         else:
             results_dict = {"server_url": server_label, "scan_results": results}
             display_results(results_dict, detailed=args.detailed)
