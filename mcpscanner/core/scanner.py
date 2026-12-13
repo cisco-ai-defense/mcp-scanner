@@ -30,6 +30,7 @@ import sys
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import httpx
+from pydantic_core import PydanticSerializationError
 
 # MCP client imports
 from mcp.client.session import ClientSession
@@ -1557,7 +1558,15 @@ class Scanner:
         analyzer_errors: List[Dict[str, str]] = []
         name = tool.name
         description = tool.description
-        tool_json = tool.model_dump_json(by_alias=True)
+        try:
+            tool_json = tool.model_dump_json(by_alias=True)
+        except PydanticSerializationError:
+            # Pydantic caps serialization depth (lower on Windows), json does not.
+            tool_json = json.dumps(
+                tool.model_dump(by_alias=True),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         tool_data = json.loads(tool_json)
 
         if AnalyzerEnum.SCHEMA in analyzers:
