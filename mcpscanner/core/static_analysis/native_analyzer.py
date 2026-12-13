@@ -4865,7 +4865,7 @@ class NativeAnalyzer:
             
             elif isinstance(child, ast.Call):
                 call_name = self._py_get_node_name(child.func)
-                for arg in child.args:
+                for arg in [*child.args, *(kw.value for kw in child.keywords)]:
                     arg_taint = self._py_eval_taint(arg)
                     if arg_taint.is_tainted():
                         for param in param_names:
@@ -4897,6 +4897,9 @@ class NativeAnalyzer:
                 result = result.merge(self._py_eval_taint(arg))
             for kw in expr.keywords:
                 result = result.merge(self._py_eval_taint(kw.value))
+            # A method call returns data derived from its receiver: cmd.strip()
+            if isinstance(expr.func, ast.Attribute):
+                result = result.merge(self._py_eval_taint(expr.func.value))
             return result
         elif isinstance(expr, ast.BinOp):
             left = self._py_eval_taint(expr.left)
