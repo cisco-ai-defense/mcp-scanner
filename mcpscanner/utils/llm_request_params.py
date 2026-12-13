@@ -11,6 +11,14 @@ _NO_TEMPERATURE_RE = re.compile(
     r"opus-4[-.][7-9]|opus-[5-9]|(?<![a-z0-9-])claude-(?:fable|mythos)"
     r"|sonnet-[5-9]|haiku-[5-9]"
 )
+_ANTHROPIC_CACHE_RE = re.compile(
+    r"^(?:anthropic/|claude-)|(?:^|/)[^/]*anthropic\.claude-|^vertex_ai/claude-"
+)
+
+
+def supports_anthropic_cache_control(model: str) -> bool:
+    """Return whether Anthropic-style ``cache_control`` blocks are supported."""
+    return bool(_ANTHROPIC_CACHE_RE.search((model or "").lower()))
 
 
 def supports_temperature(model: str) -> bool:

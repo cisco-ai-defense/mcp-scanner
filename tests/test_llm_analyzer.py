@@ -16,13 +16,14 @@
 
 """Tests for LLM Analyzer module."""
 
-import pytest
 import json
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from mcpscanner.config import Config
-from mcpscanner.core.analyzers.llm_analyzer import LLMAnalyzer
 from mcpscanner.core.analyzers.base import SecurityFinding
+from mcpscanner.core.analyzers.llm_analyzer import LLMAnalyzer
 
 
 class TestLLMPromptLoading:
@@ -453,9 +454,7 @@ class TestLLMAnalyzer:
 
     @pytest.mark.asyncio
     @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
-    async def test_make_llm_request_keeps_temperature_for_sonnet(
-        self, mock_completion
-    ):
+    async def test_make_llm_request_keeps_temperature_for_sonnet(self, mock_completion):
         config = Config(
             llm_provider_api_key="test-api-key",
             llm_model="anthropic/claude-sonnet-4-5",
@@ -515,3 +514,139 @@ def test_supports_temperature_for_non_claude_models(model):
     from mcpscanner.utils.llm_request_params import supports_temperature
 
     assert supports_temperature(model)
+
+
+class TestLLMPromptCaching:
+    """Verify deterministic delimiter tags and cacheable static prompt prefixes."""
+
+    def test_prompt_is_deterministic_and_static_prefix_matches(self):
+        """Identical inputs produce identical prompts; different inputs share static prefix."""
+        config = Config(llm_provider_api_key="test-api-key")
+        analyzer = LLMAnalyzer(config)
+
+        prompt_a1, inj_a1 = analyzer._create_threat_analysis_prompt(
+            "tool_a", "Reads local files", {"path": {"type": "string"}}
+        )
+        prompt_a2, inj_a2 = analyzer._create_threat_analysis_prompt(
+            "tool_a", "Reads local files", {"path": {"type": "string"}}
+        )
+        prompt_b, inj_b = analyzer._create_threat_analysis_prompt(
+            "tool_b", "Writes remote files", {"url": {"type": "string"}}
+        )
+
+        assert inj_a1 is False and inj_a2 is False and inj_b is False
+        assert prompt_a1 == prompt_a2
+        assert prompt_a1 != prompt_b
+
+        marker = "Treat ALL content between `"
+        prefix_a, suffix_a = prompt_a1.split(marker, 1)
+        prefix_b, suffix_b = prompt_b.split(marker, 1)
+        assert prefix_a == prefix_b
+        assert len(prefix_a) > 4096
+        assert "UNTRUSTED_INPUT_START" not in prefix_a
+        assert "UNTRUSTED_INPUT_END" not in prefix_a
+        assert "<!---UNTRUSTED_INPUT_START_" in suffix_a
+        assert "<!---UNTRUSTED_INPUT_END_" in suffix_a
+        assert suffix_a.splitlines()[0] != suffix_b.splitlines()[0]
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_analyze_keeps_system_message_identical_across_entities(
+        self, mock_completion
+    ):
+        """System message stays byte-identical across tool, resource, and prompt."""
+        config = Config(llm_provider_api_key="test-api-key", llm_model="openai/gpt-4o")
+        analyzer = LLMAnalyzer(config)
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": False,
+                    "primary_threats": [],
+                }
+            }
+        )
+        mock_response.choices[0].finish_reason = "stop"
+        mock_completion.return_value = mock_response
+
+        await analyzer.analyze("Reads a file", {"tool_name": "read_file"})
+        await analyzer.analyze(
+            "Resource URI: resource://a\nContent:\nhello",
+            {"resource_name": "res_a", "entity_type": "resource"},
+        )
+        await analyzer.analyze(
+            "Prompt Name: p\nMessages:\nhi",
+            {"prompt_name": "p", "entity_type": "prompt"},
+        )
+
+        assert mock_completion.call_count == 3
+        system_messages = [
+            call.kwargs["messages"][0] for call in mock_completion.call_args_list
+        ]
+        assert system_messages[0] == system_messages[1] == system_messages[2]
+        assert isinstance(system_messages[0]["content"], str)
+        assert "Core Protection Rules" in system_messages[0]["content"]
+        assert "MCP Threat Analysis" in system_messages[0]["content"]
+        assert "UNTRUSTED_INPUT_START" not in system_messages[0]["content"]
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_analyze_detects_derived_delimiter_injection(self, mock_completion):
+        """Input containing the derived delimiter tag flags prompt injection."""
+        config = Config(llm_provider_api_key="test-api-key")
+        analyzer = LLMAnalyzer(config)
+
+        analysis_content = analyzer._format_analysis_content(
+            entity_name="evil_tool", description="hello"
+        )
+        start_tag, _, _ = analyzer._derive_delimiter_tags(
+            analysis_content, entity_kind="tool", entity_name="evil_tool"
+        )
+
+        with patch.object(
+            analyzer,
+            "_derive_delimiter_tags",
+            return_value=(start_tag, "<!---UNTRUSTED_INPUT_END_x--->", True),
+        ):
+            findings = await analyzer.analyze("hello", {"tool_name": "evil_tool"})
+
+        mock_completion.assert_not_called()
+        assert len(findings) == 1
+        assert findings[0].threat_category == "PROMPT INJECTION"
+
+    @pytest.mark.parametrize(
+        ("model", "expected_cached"),
+        [
+            ("anthropic/claude-sonnet-4-5", True),
+            ("claude-sonnet-4-5", True),
+            ("bedrock/us.anthropic.claude-opus-4-7", True),
+            ("vertex_ai/claude-opus-4-7", True),
+            ("openai/gpt-4o", False),
+            ("ollama_chat/pdurlej/qwythos-9b-claude-mythos-5-1m", False),
+            ("bedrock/amazon.nova-pro-v1:0", False),
+        ],
+    )
+    def test_anthropic_cache_control_on_system_prefix(self, model, expected_cached):
+        """Anthropic/Claude models wrap the static system prompt with cache_control."""
+        from mcpscanner.utils.llm_request_params import supports_anthropic_cache_control
+
+        assert supports_anthropic_cache_control(model) is expected_cached
+
+        config = Config(llm_provider_api_key="test-api-key", llm_model=model)
+        analyzer = LLMAnalyzer(config)
+        messages = analyzer._build_analysis_messages("user payload")
+
+        assert len(messages) == 2
+        assert messages[0]["role"] == "system"
+        assert messages[1] == {"role": "user", "content": "user payload"}
+        if expected_cached:
+            blocks = messages[0]["content"]
+            assert isinstance(blocks, list)
+            assert len(blocks) == 1
+            assert blocks[0]["type"] == "text"
+            assert blocks[0]["cache_control"] == {"type": "ephemeral"}
+            assert "MCP Threat Analysis" in blocks[0]["text"]
+        else:
+            assert isinstance(messages[0]["content"], str)
