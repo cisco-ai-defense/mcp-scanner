@@ -4873,6 +4873,16 @@ class NativeAnalyzer:
                                 flows[param]["reaches_calls"].append(call_name)
                                 if any(p in call_name for p in external_patterns):
                                     flows[param]["reaches_external"] = True
+                # A method called on tracked data is reached by it: p.write_text()
+                if isinstance(child.func, ast.Attribute):
+                    receiver_taint = self._py_eval_taint(child.func.value)
+                    if receiver_taint.is_tainted():
+                        for param in param_names:
+                            if param in receiver_taint.sources:
+                                flows[param]["reaches_calls"].append(call_name)
+                                # Match the method name only, not the receiver's
+                                if any(p in child.func.attr for p in external_patterns):
+                                    flows[param]["reaches_external"] = True
             
             elif isinstance(child, ast.Return) and child.value:
                 ret_taint = self._py_eval_taint(child.value)

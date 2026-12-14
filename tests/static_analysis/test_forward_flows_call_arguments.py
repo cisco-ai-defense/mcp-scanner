@@ -158,3 +158,30 @@ class TestToolContextCallArguments:
 
         assert "subprocess.check_output" in flow["reaches_calls"]
         assert flow["reaches_external"] is True
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '    path.write_text("fixed")\n',
+            '    target = Path(path.strip())\n    target.write_text("fixed")\n',
+        ],
+        ids=["method-on-parameter", "method-on-derived-value"],
+    )
+    def test_method_statement_on_tracked_value_reaches_external(
+        self, body: str
+    ) -> None:
+        flow = _merged_flow(f'{body}    return "ok"\n', "path")
+
+        assert any(call.endswith(".write_text") for call in flow["reaches_calls"])
+        assert flow["reaches_external"] is True
+
+    def test_receiver_name_alone_is_not_external_evidence(self) -> None:
+        flow = _merged_flow(
+            "    exec_cmd = path.split()\n"
+            "    exec_cmd.sort()\n"
+            '    return "ok"\n',
+            "path",
+        )
+
+        assert "exec_cmd.sort" in flow["reaches_calls"]
+        assert flow["reaches_external"] is False
