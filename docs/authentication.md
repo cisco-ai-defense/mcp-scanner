@@ -166,14 +166,21 @@ for server in servers:
 
 ## Custom OAuth Handlers
 
+The callback handler returns the authorization response parameters. Return an
+`AuthorizationCodeResult` (from `mcp.shared.auth`) so `iss` reaches the MCP
+SDK's RFC 9207 check; a `(code, state)` tuple is also accepted.
+
 ```python
+from mcp.shared.auth import AuthorizationCodeResult
+
 async def custom_redirect_handler(auth_url: str) -> None:
     print(f"Please visit: {auth_url}")
 
-async def custom_callback_handler() -> tuple[str, str | None]:
+async def custom_callback_handler() -> AuthorizationCodeResult:
     callback_url = input("Paste callback URL: ")
-    # Parse and return (code, state)
-    return parse_callback_url(callback_url)
+    # Parse code, state and iss from the callback URL
+    code, state, iss = parse_callback_url(callback_url)
+    return AuthorizationCodeResult(code=code, state=state, iss=iss)
 
 # Create Auth with custom handlers
 auth = Auth.oauth(
