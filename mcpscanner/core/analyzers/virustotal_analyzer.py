@@ -636,8 +636,9 @@ class VirusTotalAnalyzer:
             if not is_regular:
                 continue
 
-            if "__pycache__" not in str(file_path) and not any(
-                part.startswith(".") for part in file_path.parts
+            rel_parts = file_path.relative_to(path).parts
+            if "__pycache__" not in rel_parts and not any(
+                part.startswith(".") for part in rel_parts
             ):
                 candidates.append(file_path)
 
@@ -662,7 +663,7 @@ class VirusTotalAnalyzer:
         return sha256_hash.hexdigest()
 
     def _query_virustotal_cached(
-        self, file_hash: str
+        self, file_hash: str, *, bypass_cache: bool = False
     ) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str]]:
         """
         Query VT with in-memory hash cache to avoid duplicate lookups.
@@ -670,7 +671,7 @@ class VirusTotalAnalyzer:
         Returns:
             (result_dict | None, hash_found, error_reason | None)
         """
-        if file_hash in self._hash_cache:
+        if not bypass_cache and file_hash in self._hash_cache:
             cached_result, cached_found = self._hash_cache[file_hash]
             logger.debug("Cache hit for hash %s (found=%s)", file_hash, cached_found)
             return cached_result, cached_found, None
@@ -849,6 +850,9 @@ class VirusTotalAnalyzer:
             logger.info(
                 "File uploaded successfully. Analysis ID: %s", analysis_id
             )
+            # Invalidate any pre-upload 404 negative cache entry so post-upload
+            # lookups fetch the freshly indexed report.
+            self._hash_cache.pop(file_hash, None)
 
             # Poll for completion
             max_retries = 6
@@ -877,7 +881,9 @@ class VirusTotalAnalyzer:
                     )
 
                     if status == "completed":
-                        result, _, error = self._query_virustotal_cached(file_hash)
+                        result, _, error = self._query_virustotal_cached(
+                            file_hash, bypass_cache=True
+                        )
                         if error:
                             logger.warning("Post-upload lookup failed: %s", error)
                             return None
@@ -906,7 +912,9 @@ class VirusTotalAnalyzer:
             logger.warning(
                 "Analysis still processing after %d seconds", max_retries * 10
             )
-            result, _, error = self._query_virustotal_cached(file_hash)
+            result, _, error = self._query_virustotal_cached(
+                file_hash, bypass_cache=True
+            )
             if error:
                 logger.warning("Post-upload lookup failed: %s", error)
                 return None
