@@ -63,6 +63,7 @@ from urllib.parse import ParseResult, urlparse
 import httpx
 
 from ..config.constants import MCPScannerConstants
+from ..utils.path_safety import is_within_root, safe_resolve_root
 
 # PEP 508 normalized project name (case-insensitive).
 _PYPI_PACKAGE_NAME_RE = re.compile(
@@ -996,9 +997,14 @@ def count_source_files(
     """
     ext_lower = {e.lower() for e in extensions}
     skip_set = {d for d in skip_dirs}
+    resolved_root = safe_resolve_root(source_root)
     count = 0
     for path in source_root.rglob("*"):
-        if not path.is_file():
+        try:
+            is_regular = path.is_file()
+        except OSError:
+            continue
+        if not is_regular:
             continue
         if path.suffix.lower() not in ext_lower:
             continue
@@ -1014,6 +1020,8 @@ def count_source_files(
         if any(part in skip_set for part in rel_parts):
             continue
         if skip_hidden and any(part.startswith(".") for part in rel_parts):
+            continue
+        if not is_within_root(path, resolved_root):
             continue
         count += 1
     return count
