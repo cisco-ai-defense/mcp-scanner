@@ -491,6 +491,46 @@ class TestReportGenerator:
         assert "Statistics" in output or "stats" in output.lower()
 
 
+def test_table_does_not_truncate_unknown_severity():
+    """An analyzer that failed shows UNKNOWN in its column and in the overall
+    severity column, not the truncated UNKNOW."""
+    data = {
+        "server_url": "http://localhost:8000/mcp",
+        "requested_analyzers": ["yara", "llm"],
+        "scan_results": [
+            {
+                "tool_name": "failed_llm",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "UNKNOWN", "total_findings": 0},
+                    "llm_analyzer": {
+                        "severity": "UNKNOWN",
+                        "total_findings": 0,
+                        "status": "error",
+                    },
+                },
+            },
+            {
+                "tool_name": "medium_tool",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "MEDIUM", "total_findings": 1},
+                },
+            },
+        ],
+    }
+
+    output = ReportGenerator(data).format_output(OutputFormat.TABLE)
+    rows = output.splitlines()
+    failed_row = next(row for row in rows if "failed_llm" in row)
+    medium_row = next(row for row in rows if "medium_tool" in row)
+
+    assert failed_row.split()[-3:] == ["UNKNOWN", "🟣", "UNKNOWN"]
+    assert medium_row.split()[-3:] == ["N/A", "🟠", "MEDIUM"]
+
+
 class TestResultsToJson:
     """Test cases for results_to_json function."""
 
@@ -1158,3 +1198,38 @@ def test_severity_filter_info_keeps_only_info_findings(format_type):
 
     assert "info_tool" in output
     assert "high_tool" not in output
+
+
+def test_statistics_count_info_severity():
+    """Readiness and prompt-defense report INFO findings; the severity
+    breakdown must count them instead of dropping them."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "info_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "readiness_analyzer": {
+                            "severity": "INFO",
+                            "total_findings": 1,
+                            "threat_summary": "No validation constraints",
+                        },
+                        "yara_analyzer": {
+                            "severity": "SAFE",
+                            "total_findings": 0,
+                            "threat_summary": "No threats detected",
+                        },
+                    },
+                },
+            ],
+        }
+    )
+
+    counts = report.get_statistics()["severity_counts"]
+
+    assert counts["INFO"] == 1
+    assert counts["SAFE"] == 1
+    assert sum(counts.values()) == 2
