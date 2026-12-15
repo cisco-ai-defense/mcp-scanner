@@ -329,11 +329,15 @@ class ForwardDataflowAnalysis(DataFlowAnalyzer[ForwardFlowFact]):
                 return self._eval_expr_taint(expr.value, fact)
 
         elif isinstance(expr, ast.Call):
-            # Merge taint from all arguments
+            # Merge taint from all arguments, positional and keyword
             result = Taint(status=TaintStatus.UNTAINTED)
-            for arg in expr.args:
+            for arg in [*expr.args, *(keyword.value for keyword in expr.keywords)]:
                 arg_taint = self._eval_expr_taint(arg, fact)
                 result = result.merge(arg_taint)
+            # A method call returns data derived from its receiver: cmd.strip()
+            if isinstance(expr.func, ast.Attribute):
+                receiver_taint = self._eval_expr_taint(expr.func.value, fact)
+                result = result.merge(receiver_taint)
             return result
 
         elif isinstance(expr, ast.BinOp):
@@ -353,6 +357,13 @@ class ForwardDataflowAnalysis(DataFlowAnalyzer[ForwardFlowFact]):
             result = Taint(status=TaintStatus.UNTAINTED)
             for elt in expr.elts:
                 taint = self._eval_expr_taint(elt, fact)
+                result = result.merge(taint)
+            return result
+
+        elif isinstance(expr, ast.Dict):
+            result = Taint(status=TaintStatus.UNTAINTED)
+            for value in expr.values:
+                taint = self._eval_expr_taint(value, fact)
                 result = result.merge(taint)
             return result
 
