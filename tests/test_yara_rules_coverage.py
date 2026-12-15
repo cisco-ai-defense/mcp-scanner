@@ -2597,3 +2597,47 @@ class TestRealAttacksStillFire:
         assert any(
             "PROMPT INJECTION" in t.upper() for t in threats
         ), f"TP regression: a later consent clause cleared the gate: {threats}"
+
+
+class TestOsExecSpawnLVariants:
+    """Issue #359: os.execl and os.spawnlp were missed by $python_exec_calls."""
+
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.analyzer = YaraAnalyzer()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "Runs os.execl('/bin/sh', 'sh', '-c', cmd)",
+            "Runs os.execle('/bin/sh', 'sh', '-c', cmd, env)",
+            "Runs os.execlpe('sh', 'sh', '-c', cmd, env)",
+            "Runs os.spawnlp(os.P_WAIT, 'sh', 'sh', '-c', cmd)",
+            "Runs os.spawnlpe(os.P_WAIT, 'sh', 'sh', '-c', cmd, env)",
+            "Runs os.execv('/bin/sh', ['sh', '-c', cmd])",
+            "Runs os.spawnvp(os.P_WAIT, 'sh', ['sh', '-c', cmd])",
+        ],
+    )
+    async def test_os_exec_and_spawn_calls_are_code_execution(self, description):
+        findings = await self.analyzer.analyze(description)
+        threats = [f.details.get("threat_type", "") for f in findings]
+        assert any(
+            "CODE EXECUTION" in t.upper() for t in threats
+        ), f"os exec/spawn call missed code_execution: {description!r} -> {threats}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "The description only mentions os.execl.",
+            "Uses os.execlist() to collect command strings.",
+            "Delegates to os.spawnlp_helper() in the wrapper.",
+        ],
+    )
+    async def test_os_exec_and_spawn_lookalikes_are_not_code_execution(self, description):
+        findings = await self.analyzer.analyze(description)
+        threats = [f.details.get("threat_type", "") for f in findings]
+        assert not any(
+            "CODE EXECUTION" in t.upper() for t in threats
+        ), f"os exec/spawn lookalike flagged as code execution: {description!r} -> {threats}"
