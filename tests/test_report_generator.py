@@ -491,6 +491,46 @@ class TestReportGenerator:
         assert "Statistics" in output or "stats" in output.lower()
 
 
+def test_table_does_not_truncate_unknown_severity():
+    """An analyzer that failed shows UNKNOWN in its column and in the overall
+    severity column, not the truncated UNKNOW."""
+    data = {
+        "server_url": "http://localhost:8000/mcp",
+        "requested_analyzers": ["yara", "llm"],
+        "scan_results": [
+            {
+                "tool_name": "failed_llm",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "UNKNOWN", "total_findings": 0},
+                    "llm_analyzer": {
+                        "severity": "UNKNOWN",
+                        "total_findings": 0,
+                        "status": "error",
+                    },
+                },
+            },
+            {
+                "tool_name": "medium_tool",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "MEDIUM", "total_findings": 1},
+                },
+            },
+        ],
+    }
+
+    output = ReportGenerator(data).format_output(OutputFormat.TABLE)
+    rows = output.splitlines()
+    failed_row = next(row for row in rows if "failed_llm" in row)
+    medium_row = next(row for row in rows if "medium_tool" in row)
+
+    assert failed_row.split()[-3:] == ["UNKNOWN", "🟣", "UNKNOWN"]
+    assert medium_row.split()[-3:] == ["N/A", "🟠", "MEDIUM"]
+
+
 class TestResultsToJson:
     """Test cases for results_to_json function."""
 
