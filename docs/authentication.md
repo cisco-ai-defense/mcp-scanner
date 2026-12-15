@@ -10,7 +10,7 @@ The MCP Scanner SDK provides explicit authentication control through the `Auth` 
 - **`auth=Auth(...)` explicitly passed**: Uses the provided authentication configuration
 
 ```python
-from mcpscanner import Config, Scanner, Auth, AuthType
+from mcpscanner import AnalyzerEnum, Auth, AuthType, Config, Scanner
 
 # Create scanner with config (config OAuth settings are ignored unless explicitly used)
 config = Config(
@@ -23,9 +23,7 @@ scanner = Scanner(config)
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     # No auth parameter = no authentication, even if config has OAuth
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 
 # 2. Connect WITH explicit OAuth authentication
@@ -38,9 +36,7 @@ auth = Auth.oauth(
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     auth=auth,  # Explicit auth parameter required
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 
 # 3. Explicitly disable authentication
@@ -48,9 +44,7 @@ no_auth = Auth(enabled=False)
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     auth=no_auth,  # Explicitly disabled
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 ```
 
@@ -166,14 +160,21 @@ for server in servers:
 
 ## Custom OAuth Handlers
 
+The callback handler returns the authorization response parameters. Return an
+`AuthorizationCodeResult` (from `mcp.shared.auth`) so `iss` reaches the MCP
+SDK's RFC 9207 check; a `(code, state)` tuple is also accepted.
+
 ```python
+from mcp.shared.auth import AuthorizationCodeResult
+
 async def custom_redirect_handler(auth_url: str) -> None:
     print(f"Please visit: {auth_url}")
 
-async def custom_callback_handler() -> tuple[str, str | None]:
+async def custom_callback_handler() -> AuthorizationCodeResult:
     callback_url = input("Paste callback URL: ")
-    # Parse and return (code, state)
-    return parse_callback_url(callback_url)
+    # Parse code, state and iss from the callback URL
+    code, state, iss = parse_callback_url(callback_url)
+    return AuthorizationCodeResult(code=code, state=state, iss=iss)
 
 # Create Auth with custom handlers
 auth = Auth.oauth(

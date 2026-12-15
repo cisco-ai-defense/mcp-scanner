@@ -20,6 +20,7 @@ This module contains the unified scanner class that combines API and YARA analyz
 """
 
 import asyncio
+import copy
 import json
 import logging as stdlib_logging
 import os
@@ -27,15 +28,20 @@ import shlex
 import shutil
 import sys
 import warnings
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import httpx
+from pydantic_core import PydanticSerializationError
 
 # MCP client imports
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client, create_mcp_http_client
-from mcp.types import Tool as MCPTool, Prompt as MCPPrompt
+from mcp.types import (
+    PaginatedRequestParams,
+    Prompt as MCPPrompt,
+    Tool as MCPTool,
+)
 from mcp import StdioServerParameters
 
 try:
@@ -55,6 +61,7 @@ from ..config.constants import MCPScannerConstants
 from ..utils.analyzer_errors import build_infrastructure_error_finding
 from ..utils.logging_config import get_logger
 from ..utils.proxy_relay import is_hybrid_connector_id, prepare_mcp_dial
+from ..utils.schema_text import extract_schema_strings
 from ..utils.command_utils import (
     build_env_for_expansion,
     decide_windows_semantics,
@@ -64,7 +71,7 @@ from ..utils.command_utils import (
     resolve_executable_path,
 )
 from .analyzers.api_analyzer import ApiAnalyzer
-from .analyzers.base import BaseAnalyzer
+from .analyzers.base import BaseAnalyzer, SecurityFinding
 from .analyzers.llm_analyzer import LLMAnalyzer
 from .analyzers.meta_analyzer import MetaAnalyzer, apply_meta_analysis
 from .analyzers.yara_analyzer import YaraAnalyzer
@@ -73,6 +80,7 @@ from .analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from .analyzers.prompt_defense_analyzer import PromptDefenseAnalyzer
 from .analyzers.readiness import ReadinessAnalyzer
 from .analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from .analyzers.static_analyzer import _extract_html_text_if_needed
 from .auth import (
     Auth,
     AuthType,
@@ -97,6 +105,44 @@ from .result import (
 ScannerFactory = Callable[[List[AnalyzerEnum], Optional[str]], "Scanner"]
 
 logger = get_logger(__name__)
+
+# Longest slice of a matched schema string kept in a finding's details.
+_SCHEMA_EXCERPT_CHARS = 200
+
+
+def _auth_with_config_headers(
+    auth: Optional[Auth], headers: Optional[Dict[str, str]]
+) -> Optional[Auth]:
+    """Add a remote server's configured ``headers`` to the auth used to reach it.
+
+    Headers set by the explicit ``auth`` (bearer token, OAuth, API key header
+    or custom headers) win over a config header with the same name, compared
+    case-insensitively. The caller's ``auth`` object is not modified.
+    """
+    if not headers:
+        return auth
+    if auth is None:
+        return Auth(custom_headers=dict(headers))
+
+    # A disabled typed auth sends nothing, so it must not block config headers.
+    explicit: Dict[str, str] = {}
+    if auth.is_bearer() and getattr(auth, "bearer_token", None):
+        explicit["Authorization"] = ""
+    if auth.is_apikey() and getattr(auth, "api_key_header", None):
+        explicit[auth.api_key_header] = ""
+    if auth.is_oauth():
+        # The OAuth provider owns Authorization; a config token would be sent
+        # first and could stop the OAuth flow from ever running.
+        explicit["Authorization"] = ""
+    explicit.update(auth.custom_headers or {})
+    taken = {name.lower() for name in explicit}
+
+    merged = copy.copy(auth)
+    merged.custom_headers = {
+        name: value for name, value in headers.items() if name.lower() not in taken
+    }
+    merged.custom_headers.update(auth.custom_headers or {})
+    return merged
 
 
 class CoverageLimitExceeded(Exception):
@@ -415,11 +461,33 @@ class Scanner:
             resource, "mimeType", None
         )
 
+    @staticmethod
+    def _sdk_field(obj: Any, name: str, alias: str) -> Any:
+        """Read a model field, then its wire alias, then a dict key.
+
+        MCP 2.x models expose ``name`` (for example ``uri_template``).
+        Older objects and test doubles keep the wire alias.
+        """
+        if isinstance(obj, dict):
+            if name in obj:
+                return obj[name]
+            return obj.get(alias)
+        if hasattr(obj, name):
+            return getattr(obj, name)
+        return getattr(obj, alias, None)
+
     @classmethod
     def _resource_mime_is_allowed(
         cls, effective_mime: str, allowed_mime_types: List[str]
     ) -> bool:
-        """Whether a resolved MIME type may be analyzed."""
+        """Whether a resolved MIME type may be analyzed.
+
+        An empty allow list rejects every type, including a missing one.
+        A non-empty list still accepts a missing or unknown type, because
+        the body read may supply the real type.
+        """
+        if not allowed_mime_types:
+            return False
         mime = cls._normalize_mime_type(effective_mime)
         if not mime or mime == "unknown":
             return True
@@ -890,8 +958,27 @@ class Scanner:
         sem: "asyncio.Semaphore",
     ) -> ResourceScanResult:
         """Per-resource meta-analysis worker. Bounded by ``sem``."""
-        if not result.findings:
+        if not result.findings or getattr(result, "is_listing_failure", False):
             # P2-2: see ``_meta_analyze_one_tool`` for rationale.
+            # Synthetic template-listing failure rows carry only an MCP
+            # infrastructure diagnostic; keep them outside META FP filtering
+            # so the error diagnostic and MCP error code cannot be stripped.
+            result.meta_filtered_findings = []
+            return result
+
+        # Keep ANALYZER INFRASTRUCTURE diagnostics outside META FP filtering so
+        # coverage-limit or analyzer-error diagnostics are never dropped as FPs.
+        infra_findings = [
+            f
+            for f in result.findings
+            if getattr(f, "threat_category", None) == "ANALYZER INFRASTRUCTURE"
+        ]
+        scannable_findings = [
+            f
+            for f in result.findings
+            if getattr(f, "threat_category", None) != "ANALYZER INFRASTRUCTURE"
+        ]
+        if not scannable_findings:
             result.meta_filtered_findings = []
             return result
 
@@ -906,23 +993,34 @@ class Scanner:
             "mime_type": result.resource_mime_type,
             "description": self._build_resource_description_for_meta(result),
         }
-        res_analyzers = list({f.analyzer for f in result.findings})
+        res_analyzers = list({f.analyzer for f in scannable_findings})
 
         async with sem:
             try:
                 meta_result = await self._meta_analyzer.analyze_findings(
-                    findings=result.findings,
+                    findings=scannable_findings,
                     analyzers_used=res_analyzers,
                     entity_context=entity_context,
                 )
-                kept, dropped = apply_meta_analysis(result.findings, meta_result)
+                kept, dropped = apply_meta_analysis(scannable_findings, meta_result)
+                if infra_findings:
+                    kept_ids = {id(f) for f in kept}
+                    final_findings = [
+                        f
+                        for f in result.findings
+                        if getattr(f, "threat_category", None)
+                        == "ANALYZER INFRASTRUCTURE"
+                        or id(f) in kept_ids
+                    ]
+                else:
+                    final_findings = kept
                 enriched = ResourceScanResult(
                     resource_uri=result.resource_uri,
                     resource_name=result.resource_name,
                     resource_mime_type=result.resource_mime_type,
                     status=result.status,
                     analyzers=result.analyzers,
-                    findings=kept,
+                    findings=final_findings,
                     server_source=result.server_source,
                     server_name=result.server_name,
                     analyzer_errors=result.analyzer_errors,
@@ -934,6 +1032,8 @@ class Scanner:
                     # the evidence the analyzers saw.
                     resource_description=getattr(result, "resource_description", "") or "",
                     resource_text=getattr(result, "resource_text", "") or "",
+                    is_template=getattr(result, "is_template", False),
+                    is_listing_failure=getattr(result, "is_listing_failure", False),
                 )
                 enriched.meta_filtered_findings = dropped
                 return enriched
@@ -1264,12 +1364,21 @@ class Scanner:
         # MCP 1.x streamable HTTP servers can reject pre-initialize discover
         # with this exact missing-session response. It is safe to retry the
         # legacy initialize handshake only for this known server shape.
+        # MCP TypeScript SDK servers that predate 2026-07-28 reject the
+        # discover request's MCP-Protocol-Version header with -32600
+        # "Bad Request: Unsupported protocol version: 2026-07-28. Supported
+        # versions: ..." and still accept initialize() (mcp.deepwiki.com).
         if code == -32600:
+            message = getattr(rpc_error, "message", str(error))
             return (
                 legacy_http
-                and getattr(rpc_error, "message", str(error))
-                == "Bad Request: Missing session ID"
                 and getattr(rpc_error, "data", None) in (None, "")
+                and (
+                    message == "Bad Request: Missing session ID"
+                    or message.startswith(
+                        "Bad Request: Unsupported protocol version: "
+                    )
+                )
             )
         # MCP 1.x Python stdio servers use this exact generic error for an
         # unknown discover method. A modern server may use -32602 for a real
@@ -1451,6 +1560,42 @@ class Scanner:
         )
         logger.error("%s analysis failed on %s: %s", label, content_type, error_type)
 
+    async def _scan_schema_strings(
+        self,
+        strings: List[str],
+        context: Dict[str, Any],
+        reported_rules: Set[Optional[str]],
+    ) -> List[SecurityFinding]:
+        """YARA-scan each schema string as written, skipping what the JSON pass saw.
+
+        A hit is dropped only when it is the same rule on the same string that the
+        JSON-escaped pass already reported. That is checked by scanning the string's
+        JSON-escaped form on its own, so a hit for a rule in one parameter never hides
+        a hit for the same rule in another.
+        """
+        findings: List[SecurityFinding] = []
+        # Identical strings (a long default array of one value) are scanned once.
+        # Each distinct string is still its own subject, so excerpts and hits stay
+        # attributed to the string that matched.
+        for text in dict.fromkeys(strings):
+            escaped_rules: Optional[Set[Optional[str]]] = None
+            for finding in await self._yara_analyzer.analyze(text, context):
+                rule = finding.details.get("raw_response", {}).get("rule")
+                if rule in reported_rules:
+                    if escaped_rules is None:
+                        escaped_rules = {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in await self._yara_analyzer.analyze(
+                                json.dumps(text), context
+                            )
+                        }
+                    if rule in escaped_rules:
+                        continue
+                finding.analyzer = "YARA"
+                finding.details["text_excerpt"] = text[:_SCHEMA_EXCERPT_CHARS]
+                findings.append(finding)
+        return findings
+
     async def _analyze_tool(
         self,
         tool: MCPTool,
@@ -1471,7 +1616,15 @@ class Scanner:
         analyzer_errors: List[Dict[str, str]] = []
         name = tool.name
         description = tool.description
-        tool_json = tool.model_dump_json(by_alias=True)
+        try:
+            tool_json = tool.model_dump_json(by_alias=True)
+        except PydanticSerializationError:
+            # Pydantic caps serialization depth (lower on Windows), json does not.
+            tool_json = json.dumps(
+                tool.model_dump(by_alias=True),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         tool_data = json.loads(tool_json)
 
         if AnalyzerEnum.SCHEMA in analyzers:
@@ -1522,6 +1675,10 @@ class Scanner:
                 if "description" in tool_data:
                     del tool_data["description"]
                 tool_json_str = json.dumps(tool_data)
+                # Names, titles, parameter descriptions, enum members and defaults
+                # reach the model like the tool description does; keep them as
+                # plain text for YARA. Only needed when YARA runs.
+                schema_text = extract_schema_strings(tool_data)
                 yara_params_context = {"tool_name": name, "content_type": "parameters"}
                 yara_params_findings = await self._yara_analyzer.analyze(
                     tool_json_str, yara_params_context
@@ -1530,6 +1687,35 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() above rewrites a newline in a parameter description
+                # as a backslash followed by "n", so a rule that expects whitespace
+                # between words ("Ignore<newline>previous instructions") cannot match.
+                # Scan each schema string as written too, as its own subject so a
+                # rule cannot match across two fields.
+                if schema_text.strings:
+                    all_findings.extend(
+                        await self._scan_schema_strings(
+                            schema_text.strings,
+                            yara_params_context,
+                            {
+                                f.details.get("raw_response", {}).get("rule")
+                                for f in yara_params_findings
+                            },
+                        )
+                    )
+                if schema_text.truncated:
+                    # Never let a clipped walk look like a complete clean scan.
+                    self._record_analyzer_error(
+                        analyzer_errors,
+                        "YARA",
+                        "parameters",
+                        CoverageLimitExceeded(
+                            "Schema text walk cut off at its node or size limit",
+                            observed=schema_text.observed,
+                            limit=schema_text.limit,
+                        ),
+                    )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "parameters", e
@@ -1726,6 +1912,26 @@ class Scanner:
                     finding.analyzer = "YARA"
                 all_findings.extend(yara_params_findings)
                 successful_analyzers.append(AnalyzerEnum.YARA)
+
+                # json.dumps() rewrites newlines and non-ASCII characters in an
+                # argument description as escape sequences, so scan each argument
+                # string as written too (see the matching pass in _analyze_tool).
+                argument_strings = [
+                    value
+                    for source in [prompt_data, *(prompt_data.get("arguments") or [])]
+                    for key in ("name", "title", "description")
+                    if isinstance(value := source.get(key), str) and value.strip()
+                ]
+                all_findings.extend(
+                    await self._scan_schema_strings(
+                        argument_strings,
+                        yara_params_context,
+                        {
+                            f.details.get("raw_response", {}).get("rule")
+                            for f in yara_params_findings
+                        },
+                    )
+                )
             except Exception as e:
                 self._record_analyzer_error(
                     analyzer_errors, "YARA", "arguments", e
@@ -2512,6 +2718,7 @@ class Scanner:
                 command=resolved_exe,
                 args=cmd_args,
                 env=merged_env,
+                cwd=server_config.cwd or None,
             )
 
             # Create client context and session with proper error handling
@@ -2751,6 +2958,33 @@ class Scanner:
         finally:
             await self._close_mcp_session(client_context, session)
 
+    @staticmethod
+    def _config_server_failure_result(
+        server_name: str, config_path: str, error: BaseException
+    ) -> ToolScanResult:
+        """Report a config server that could not be scanned.
+
+        Without this the server is left out of the results, and a config whose
+        servers all fail to start comes back as an empty, clean scan.
+        """
+        return ToolScanResult(
+            tool_name="(tools/list)",
+            tool_description="",
+            status="failed",
+            analyzers=[],
+            findings=[],
+            server_source=config_path,
+            server_name=server_name,
+            analyzer_errors=[
+                {
+                    "analyzer": "MCP",
+                    "content_type": "server connection",
+                    # The error text can carry URLs, headers or env values.
+                    "message": f"{type(error).__name__} while connecting to the server",
+                }
+            ],
+        )
+
     async def scan_well_known_mcp_configs(
         self,
         analyzers: Optional[List[AnalyzerEnum]] = None,
@@ -2769,6 +3003,7 @@ class Scanner:
 
         Returns:
             Dict[str, List[ToolScanResult]]: Dictionary mapping config file paths to scan results.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -2821,13 +3056,22 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     elif isinstance(server_config, RemoteServer):
                         # Scan remote server
                         try:
                             results = await self.scan_remote_server_tools(
-                                server_config.url, auth=auth, analyzers=analyzers
+                                server_config.url,
+                                auth=_auth_with_config_headers(
+                                    auth, server_config.headers
+                                ),
+                                analyzers=analyzers,
                             )
                             # Add server name and source to each result
                             for result in results:
@@ -2842,6 +3086,11 @@ class Scanner:
                             logger.warning(
                                 f"Failed to connect to server '{server_name}': {e}"
                             )
+                            config_results.append(
+                                self._config_server_failure_result(
+                                    server_name, config_path, e
+                                )
+                            )
                             logger.debug(f"Continuing with remaining servers...")
                             continue
                     else:
@@ -2852,6 +3101,9 @@ class Scanner:
                 except Exception as e:
                     logger.error(
                         f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                    )
+                    config_results.append(
+                        self._config_server_failure_result(server_name, config_path, e)
                     )
                     logger.debug(f"Continuing with remaining servers...")
                     continue
@@ -2880,6 +3132,7 @@ class Scanner:
 
         Returns:
             List[ToolScanResult]: The results of scanning all servers in the config file.
+                A server that could not be scanned appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -2931,13 +3184,20 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 elif isinstance(server_config, RemoteServer):
                     # Scan remote server
                     try:
                         results = await self.scan_remote_server_tools(
-                            server_config.url, auth=auth, analyzers=analyzers
+                            server_config.url,
+                            auth=_auth_with_config_headers(auth, server_config.headers),
+                            analyzers=analyzers,
                         )
                         # Add server name and source to each result
                         for result in results:
@@ -2952,6 +3212,11 @@ class Scanner:
                         logger.warning(
                             f"Failed to connect to server '{server_name}': {e}"
                         )
+                        all_results.append(
+                            self._config_server_failure_result(
+                                server_name, config_path, e
+                            )
+                        )
                         logger.debug(f"Continuing with remaining servers...")
                         continue
                 else:
@@ -2962,6 +3227,9 @@ class Scanner:
             except Exception as e:
                 logger.error(
                     f"Unexpected error scanning server '{server_name}' from {config_path}: {e}"
+                )
+                all_results.append(
+                    self._config_server_failure_result(server_name, config_path, e)
                 )
                 logger.debug(f"Continuing with remaining servers...")
                 continue
@@ -3472,30 +3740,9 @@ class Scanner:
         resource_content = bounded_content
 
         # Extract text from HTML if needed
-        analysis_content = resource_content
-        if resource_mime_type == "text/html":
-            try:
-                from bs4 import BeautifulSoup
-
-                soup = BeautifulSoup(resource_content, "html.parser")
-                # Extract text content from HTML
-                analysis_content = soup.get_text(separator="\n", strip=True)
-                logger.info(f"Extracted text from HTML resource: {resource_uri}")
-            except ImportError:
-                logger.warning(
-                    "BeautifulSoup not installed, analyzing raw HTML content"
-                )
-                analysis_content = resource_content
-            except (ValueError, TypeError) as e:
-                logger.warning(
-                    f"Error parsing HTML for resource '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error extracting text from HTML '{resource_uri}': {e}. Using raw content."
-                )
-                analysis_content = resource_content
+        analysis_content = _extract_html_text_if_needed(
+            resource_content, resource_mime_type
+        )
 
         # Only API and LLM analyzers are used for resources
         if AnalyzerEnum.API in analyzers and self._api_analyzer:
@@ -3667,6 +3914,297 @@ class Scanner:
             resource_text=error.excerpt,
         )
 
+    _TEMPLATE_DISCOVERY_URI = "resources/templates/list"
+    _TEMPLATE_DISCOVERY_NAME = "resource template discovery"
+
+    @staticmethod
+    def is_template_listing_failure(result: Any) -> bool:
+        """True only for the synthetic resources/templates/list failure.
+
+        The flag is set when that row is built. A template that reuses the
+        listing URI and name keeps its own safety value.
+        """
+        if isinstance(result, dict):
+            return bool(result.get("is_listing_failure"))
+        return bool(getattr(result, "is_listing_failure", False))
+
+    @staticmethod
+    def _template_analysis_text(
+        name: str, uri_template: str, description: str, title: str = ""
+    ) -> str:
+        """Client-visible template text. The body behind the URI is not read.
+
+        ``title`` is the optional display string clients show in place of
+        ``name``. It is included with the name, URI, and description, and
+        the combined text stays under the same character budget.
+        """
+        parts = []
+        name_text = str(name or "").strip()
+        title_text = str(title or "").strip()
+        if name_text:
+            parts.append(name_text)
+        if title_text and title_text != name_text:
+            parts.append(title_text)
+        for value in (uri_template, description):
+            text = str(value or "").strip()
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+
+    async def _list_resource_templates(
+        self, session, server_url: str
+    ) -> Tuple[List[Any], Optional[BaseException], bool]:
+        """Templates from ``resources/templates/list``, following cursors.
+
+        The second element is set when discovery was incomplete. The third
+        is true after a page was received. A missing-capability error before
+        any page is not an error. A later page error is, even when that
+        first page listed nothing. An empty cursor is still a cursor.
+        """
+        templates: List[Any] = []
+        cursor: Optional[str] = None
+        seen_cursors: set = set()
+        saw_page = False
+        page_limit = MCPScannerConstants.MAX_RESOURCE_TEMPLATE_PAGES
+        timeout = MCPScannerConstants.MCP_CONTENT_READ_TIMEOUT_SECONDS
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        try:
+            for _ in range(page_limit):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    err = TimeoutError(
+                        f"Resource template listing exceeded {timeout}s"
+                    )
+                    logger.warning(
+                        f"Resource template listing on '{server_url}' "
+                        f"exceeded {timeout}s ({type(err).__name__})"
+                    )
+                    return templates, err, saw_page
+                # SDK 2.3 takes keyword-only params. A positional cursor
+                # raises TypeError before the request is sent. None starts
+                # the list; any other cursor, including "", asks for the
+                # next page.
+                params = (
+                    None
+                    if cursor is None
+                    else PaginatedRequestParams(cursor=cursor)
+                )
+                try:
+                    page = await asyncio.wait_for(
+                        session.list_resource_templates(params=params),
+                        timeout=remaining,
+                    )
+                except TimeoutError as e:
+                    logger.warning(
+                        f"Resource template listing on '{server_url}' "
+                        f"exceeded {timeout}s ({type(e).__name__})"
+                    )
+                    return templates, e, saw_page
+                saw_page = True
+                listed = self._sdk_field(
+                    page, "resource_templates", "resourceTemplates"
+                )
+                if isinstance(listed, list):
+                    templates.extend(listed)
+                cursor = self._sdk_field(page, "next_cursor", "nextCursor")
+                if not isinstance(cursor, str):
+                    return templates, None, True
+                if cursor in seen_cursors:
+                    logger.warning(
+                        f"Server '{server_url}' repeated a resource template "
+                        "cursor; stopping template discovery"
+                    )
+                    return templates, ValueError(
+                        "resource template cursor repeated"
+                    ), True
+                seen_cursors.add(cursor)
+        except McpError as e:
+            # Server error text may carry tokens or scanned content; log only the type.
+            if not saw_page and self._is_missing_capability_error(e):
+                logger.info(
+                    f"Server '{server_url}' does not expose resource templates"
+                )
+                return templates, None, False
+            logger.warning(
+                f"Could not list resource templates on '{server_url}': "
+                f"{type(e).__name__}"
+            )
+            return templates, e, saw_page
+        except Exception as e:
+            logger.warning(
+                f"Could not list resource templates on '{server_url}': "
+                f"{type(e).__name__}"
+            )
+            return templates, e, saw_page
+        logger.warning(
+            f"Stopped listing resource templates on '{server_url}' after "
+            f"{page_limit} pages"
+        )
+        return templates, CoverageLimitExceeded(
+            "resource template page limit reached",
+            observed=page_limit + 1,
+            limit=page_limit,
+        ), True
+
+    def _template_discovery_failure_result(
+        self, error: BaseException
+    ) -> ResourceScanResult:
+        """Failed entry marking template discovery as incomplete."""
+        name = self._TEMPLATE_DISCOVERY_NAME
+        if isinstance(error, CoverageLimitExceeded):
+            result = self._resource_coverage_limit_result(
+                self._TEMPLATE_DISCOVERY_URI, name, "unknown", error
+            )
+        else:
+            finding = build_infrastructure_error_finding(
+                analyzer_name="MCP",
+                subject=name,
+                error=error,
+                context="local",
+            )
+            result = ResourceScanResult(
+                resource_uri=self._TEMPLATE_DISCOVERY_URI,
+                resource_name=name,
+                resource_mime_type="unknown",
+                status="failed",
+                analyzers=[],
+                findings=[finding],
+            )
+        result.is_template = True
+        result.is_listing_failure = True
+        return result
+
+    async def _scan_resource_templates(
+        self,
+        session,
+        server_url: str,
+        analyzers: List[AnalyzerEnum],
+        http_headers: Optional[dict] = None,
+        remaining: Optional[int] = None,
+        allowed_mime_types: Optional[List[str]] = None,
+        *,
+        quiet_discovery_failure: bool = False,
+    ) -> List[ResourceScanResult]:
+        """Scan the advertised metadata of each resource template.
+
+        A template URI has unfilled parameters, so there is no body to read.
+        Analyzers see the client-visible name, display title, URI template,
+        and description as text/plain. The advertised body MIME does not
+        skip that text when text/plain is allowed.
+        """
+        aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
+        if remaining is None:
+            remaining = aggregate_limit
+        analyzed = 0
+        results: List[ResourceScanResult] = []
+        templates, discovery_error, saw_page = (
+            await self._list_resource_templates(session, server_url)
+        )
+        descriptions_allowed = self._resource_mime_is_allowed(
+            "text/plain", allowed_mime_types or []
+        )
+        for template in templates:
+            uri_template = str(
+                self._sdk_field(template, "uri_template", "uriTemplate") or ""
+            )
+            if not uri_template:
+                continue
+            name = getattr(template, "name", None) or ""
+            description = getattr(template, "description", None) or ""
+            title = self._sdk_field(template, "title", "title") or ""
+            mime = (
+                self._normalize_mime_type(self._advertised_resource_mime(template))
+                or "unknown"
+            )
+            analysis_text = self._template_analysis_text(
+                name, uri_template, description, title
+            )
+            if not descriptions_allowed or not analysis_text:
+                results.append(
+                    ResourceScanResult(
+                        resource_uri=uri_template,
+                        resource_name=name,
+                        resource_mime_type=mime,
+                        status="skipped",
+                        analyzers=[],
+                        findings=[],
+                        is_template=True,
+                    )
+                )
+                continue
+            limit_error: Optional[CoverageLimitExceeded] = None
+            if remaining <= 0:
+                limit_error = CoverageLimitExceeded(
+                    "resource scan aggregate budget exhausted",
+                    limit=aggregate_limit,
+                )
+            elif analyzed >= MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES:
+                limit_error = CoverageLimitExceeded(
+                    "resource template count limit reached",
+                    observed=analyzed + 1,
+                    limit=MCPScannerConstants.MAX_ANALYZED_RESOURCE_TEMPLATES,
+                )
+            else:
+                bounded, limit_error = self._apply_body_budget(
+                    analysis_text,
+                    MCPScannerConstants.MAX_RESOURCE_BODY_CHARS,
+                    remaining,
+                )
+                if limit_error is not None:
+                    remaining = self._consume_rejected_budget(
+                        len(analysis_text), bounded, remaining
+                    )
+                else:
+                    remaining -= len(bounded)
+            if limit_error is not None:
+                result = self._resource_coverage_limit_result(
+                    uri_template, name, mime, limit_error
+                )
+                result.is_template = True
+                results.append(result)
+                continue
+            try:
+                result = await self._analyze_resource(
+                    analysis_text,
+                    uri_template,
+                    name,
+                    description,
+                    "text/plain",
+                    analyzers,
+                    http_headers,
+                )
+                result.resource_mime_type = mime
+                result.is_template = True
+            except Exception as e:
+                logger.error(
+                    "Error analyzing resource template "
+                    f"'{uri_template}': {type(e).__name__}"
+                )
+                result = ResourceScanResult(
+                    resource_uri=uri_template,
+                    resource_name=name,
+                    resource_mime_type=mime,
+                    status="failed",
+                    analyzers=[],
+                    findings=[],
+                    resource_description=description,
+                    is_template=True,
+                )
+            analyzed += 1
+            results.append(result)
+        # A probe that fails before any page, on a server that did not
+        # advertise resources, stays an empty scan. A timeout, a page cap,
+        # or any error after a page was received is incomplete discovery.
+        if discovery_error is not None and not (
+            quiet_discovery_failure
+            and not saw_page
+            and not isinstance(discovery_error, CoverageLimitExceeded)
+            and not isinstance(discovery_error, TimeoutError)
+        ):
+            results.append(self._template_discovery_failure_result(discovery_error))
+        return results
+
     async def scan_remote_server_resources(
         self,
         server_url: str,
@@ -3684,7 +4222,7 @@ class Scanner:
             auth (Optional[Auth]): Authentication configuration for the server. Defaults to None.
             analyzers (Optional[List[AnalyzerEnum]]): List of analyzers to run. Defaults to API and LLM.
             http_headers (Optional[dict]): Optional HTTP headers to pass to analyzers.
-            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain and text/html.
+            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain, text/html, and application/json.
 
         Returns:
             List[ResourceScanResult]: The results of the scan for each resource.
@@ -3706,7 +4244,7 @@ class Scanner:
 
         # Default allowed MIME types
         if allowed_mime_types is None:
-            allowed_mime_types = ["text/plain", "text/html"]
+            allowed_mime_types = list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
 
         # Validate that requested analyzers have required configuration
         self._validate_analyzer_requirements(analyzers)
@@ -3721,31 +4259,40 @@ class Scanner:
                 tenant_id=tenant_id,
             )
 
-            # Capability gate: if the InitializeResult didn't advertise
-            # resources support, don't bother calling list_resources — many
-            # real servers return HTTP 404 for the unsupported method which
-            # the MCP SDK relabels as "Session terminated".
-            if self._server_supports_capability(session, "resources") is False:
+            # Skip resources/list when the server did not advertise it.
+            # Many servers answer that call with HTTP 404, which the SDK
+            # relabels as "Session terminated". Template discovery still
+            # runs: a missing static list is not an empty scan.
+            resource_list = None
+            resources_advertised = (
+                self._server_supports_capability(session, "resources") is not False
+            )
+            if not resources_advertised:
                 logger.info(
-                    f"Server '{server_url}' did not advertise resources capability; skipping resource scan"
+                    "Server '%s' did not advertise resources; "
+                    "scanning resource templates",
+                    server_url,
                 )
-                return []
-
-            # List all resources
-            try:
-                resource_list = await session.list_resources()
-            except McpError as e:
-                if self._is_missing_capability_error(e):
+            else:
+                try:
+                    resource_list = await session.list_resources()
+                except McpError as e:
+                    if not self._is_missing_capability_error(e):
+                        raise
                     logger.warning(
-                        f"Server '{server_url}' does not expose resources: {e}"
+                        "Server '%s' does not expose resources (%s); "
+                        "scanning resource templates",
+                        server_url,
+                        type(e).__name__,
                     )
-                    return []
-                raise
 
             results = []
             aggregate_limit = MCPScannerConstants.MAX_PROMPT_RESOURCE_AGGREGATE_CHARS
             remaining = aggregate_limit
-            for resource in resource_list.resources:
+            static_resources = (
+                [] if resource_list is None else resource_list.resources
+            )
+            for resource in static_resources:
                 resource_mime = self._advertised_resource_mime(resource)
                 if remaining <= 0:
                     results.append(
@@ -3764,7 +4311,7 @@ class Scanner:
                 # the effective type for this early decision, so the result
                 # reports that value rather than the raw advertisement.
                 listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-                if resource_mime and not self._resource_mime_is_allowed(
+                if not self._resource_mime_is_allowed(
                     listed_mime, allowed_mime_types
                 ):
                     logger.info(
@@ -3944,6 +4491,20 @@ class Scanner:
                         )
                     )
 
+            results.extend(
+                await self._scan_resource_templates(
+                    session,
+                    server_url,
+                    analyzers,
+                    http_headers,
+                    remaining,
+                    allowed_mime_types,
+                    quiet_discovery_failure=(
+                        resource_list is None and not resources_advertised
+                    ),
+                )
+            )
+
             # Run meta-analysis if enabled (post-pass on all resource results)
             results = await self._run_meta_analysis_on_resource_results(
                 results, analyzers
@@ -3976,7 +4537,7 @@ class Scanner:
             auth (Optional[Auth]): Authentication configuration for the server. Defaults to None.
             analyzers (Optional[List[AnalyzerEnum]]): List of analyzers to run. Defaults to API and LLM.
             http_headers (Optional[dict]): Optional HTTP headers to pass to analyzers.
-            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain and text/html.
+            allowed_mime_types (Optional[List[str]]): List of allowed MIME types to scan. Defaults to text/plain, text/html, and application/json.
 
         Returns:
             ResourceScanResult: The result of the scan.
@@ -4003,7 +4564,7 @@ class Scanner:
 
         # Default allowed MIME types
         if allowed_mime_types is None:
-            allowed_mime_types = ["text/plain", "text/html"]
+            allowed_mime_types = list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
 
         # Validate that requested analyzers have required configuration
         self._validate_analyzer_requirements(analyzers)
@@ -4056,7 +4617,7 @@ class Scanner:
             # Check if MIME type is allowed. The normalized list MIME is
             # the effective type for this early decision.
             listed_mime = self._normalize_mime_type(resource_mime) or "unknown"
-            if resource_mime and not self._resource_mime_is_allowed(
+            if not self._resource_mime_is_allowed(
                 listed_mime, allowed_mime_types
             ):
                 logger.info(

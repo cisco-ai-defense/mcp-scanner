@@ -130,6 +130,13 @@ class MCPScannerConstants:
     # Stdio server connection timeout
     DEFAULT_STDIO_TIMEOUT: int = int(os.getenv("MCP_SCANNER_STDIO_TIMEOUT", "60"))
 
+    # Resource MIME types read and analyzed when the caller does not choose.
+    DEFAULT_RESOURCE_MIME_TYPES: tuple = (
+        "text/plain",
+        "text/html",
+        "application/json",
+    )
+
     # LLM Prompt Configuration
     PROMPT_LENGTH_THRESHOLD: int = int(
         os.getenv("MCP_SCANNER_PROMPT_LENGTH_THRESHOLD", "75000")
@@ -186,6 +193,14 @@ class MCPScannerConstants:
     )
     MAX_PROMPT_RESOURCE_AGGREGATE_CHARS: int = int(
         os.getenv("MCP_SCANNER_MAX_PROMPT_RESOURCE_AGGREGATE_CHARS", "1000000")
+    )
+    # Resource-template discovery. Same kind of budget as the body caps
+    # above, overridable without a scanner Config change.
+    MAX_RESOURCE_TEMPLATE_PAGES: int = int(
+        os.getenv("MCP_SCANNER_MAX_RESOURCE_TEMPLATE_PAGES", "50")
+    )
+    MAX_ANALYZED_RESOURCE_TEMPLATES: int = int(
+        os.getenv("MCP_SCANNER_MAX_ANALYZED_RESOURCE_TEMPLATES", "100")
     )
     MCP_CONTENT_READ_TIMEOUT_SECONDS: float = float(
         os.getenv("MCP_SCANNER_MCP_CONTENT_READ_TIMEOUT_SECONDS", "30")
@@ -380,7 +395,19 @@ class MCPScannerConstants:
             return {
                 "windsurf": ["~/.codeium/windsurf/mcp_config.json"],
                 "cursor": ["~/.cursor/mcp.json"],
-                "vscode": ["~/.vscode/mcp.json", "~/.config/Code/User/settings.json"],
+                "vscode": [
+                    "~/.vscode/mcp.json",
+                    "~/.config/Code/User/mcp.json",
+                    "~/.config/Code/User/settings.json",
+                ],
+                "vscode-insiders": [
+                    "~/.config/Code - Insiders/User/mcp.json",
+                    "~/.config/Code - Insiders/User/settings.json",
+                ],
+                "vscodium": [
+                    "~/.config/VSCodium/User/mcp.json",
+                    "~/.config/VSCodium/User/settings.json",
+                ],
             }
         elif sys.platform == "darwin":
             return {
@@ -391,7 +418,16 @@ class MCPScannerConstants:
                 ],
                 "vscode": [
                     "~/.vscode/mcp.json",
+                    "~/Library/Application Support/Code/User/mcp.json",
                     "~/Library/Application Support/Code/User/settings.json",
+                ],
+                "vscode-insiders": [
+                    "~/Library/Application Support/Code - Insiders/User/mcp.json",
+                    "~/Library/Application Support/Code - Insiders/User/settings.json",
+                ],
+                "vscodium": [
+                    "~/Library/Application Support/VSCodium/User/mcp.json",
+                    "~/Library/Application Support/VSCodium/User/settings.json",
                 ],
             }
         elif sys.platform == "win32":
@@ -401,7 +437,16 @@ class MCPScannerConstants:
                 "claude": ["~/AppData/Roaming/Claude/claude_desktop_config.json"],
                 "vscode": [
                     "~/.vscode/mcp.json",
+                    "~/AppData/Roaming/Code/User/mcp.json",
                     "~/AppData/Roaming/Code/User/settings.json",
+                ],
+                "vscode-insiders": [
+                    "~/AppData/Roaming/Code - Insiders/User/mcp.json",
+                    "~/AppData/Roaming/Code - Insiders/User/settings.json",
+                ],
+                "vscodium": [
+                    "~/AppData/Roaming/VSCodium/User/mcp.json",
+                    "~/AppData/Roaming/VSCodium/User/settings.json",
                 ],
             }
         else:

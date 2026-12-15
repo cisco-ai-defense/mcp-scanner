@@ -503,7 +503,7 @@ mcp-scanner --hide-safe remote --server-url http://127.0.0.1:8001/sse
 mcp-scanner --stats remote --server-url http://127.0.0.1:8001/sse
 
 # Combine multiple options
-mcp-scanner --format by_severity --severity-filter high,medium --stats remote --server-url http://127.0.0.1:8001/sse
+mcp-scanner --format by_severity --severity-filter high --stats remote --server-url http://127.0.0.1:8001/sse
 ```
 
 ## Example Output

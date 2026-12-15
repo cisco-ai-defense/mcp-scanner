@@ -30,13 +30,21 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
+from rich.table import Table
+
 from mcpscanner.utils.logging_config import get_logger
 
 from mcpscanner import Config, Scanner
+from mcpscanner.config.constants import MCPScannerConstants
 from mcpscanner.core.models import AnalyzerEnum
 from mcpscanner.core.report_generator import (
     OutputFormat,
@@ -54,6 +62,7 @@ from mcpscanner.core.analyzers.api_analyzer import ApiAnalyzer
 from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from mcpscanner.core.analyzers.protocol_analyzer import ProtocolAnalyzer
 from mcpscanner.core.analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from mcpscanner.core.analyzers.readiness.readiness_analyzer import ReadinessAnalyzer
 
 logger = get_logger(__name__)
 
@@ -61,18 +70,148 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Shared console for all CLI output. A single instance (rather than one per
+# function) keeps terminal-width detection and color/markup behavior
+# consistent across the whole run.
+#
+# soft_wrap=True: a scan result (tool names, URLs, threat descriptions) is
+# security-relevant text a user may grep, copy, or pipe through `tee`/a log
+# collector. Rich's default hard-wraps at the console width, which breaks a
+# long indicator (e.g. a URL in a threat summary) across lines in piped/CI
+# output and corrupts grepping and copy-paste.
+#
+# emoji=False: rich.markup.escape() only escapes `[...]` markup, not `:name:`
+# emoji shortcodes, which Rich still converts by default. A scan-derived
+# string containing something like `:warning:` or `:x:` would otherwise
+# render as the actual emoji glyph instead of literal text -- on some
+# terminals (observed: Windows' legacy console codepage) that glyph isn't
+# encodable at all and crashes the write. Disabling emoji conversion keeps
+# all scan-derived text literal.
+console = Console(soft_wrap=True, emoji=False, highlight=False)
+# Dedicated stderr console for main()'s top-level scan error handler, which
+# wrote to stderr (not stdout) before this PR -- conventional for a CLI
+# tool's own diagnostics, and relied on by callers that separate stdout
+# (scan results) from stderr (errors), e.g. in a CI pipeline.
+error_console = Console(stderr=True, soft_wrap=True, emoji=False, highlight=False)
+
+
+def _ensure_encodable_stdio() -> None:
+    """Keep report output from crashing on a narrow stdout/stderr encoding.
+
+    When stdout is redirected to a file or pipe (``> report.txt``, ``| tee``,
+    a CI log collector), Python encodes it with the locale code page instead
+    of the console's UTF-8 -- e.g. cp1252 on English Windows or cp950 on
+    Traditional Chinese Windows. The report formats use emoji severity
+    markers that those code pages cannot represent, so ``print()`` raised
+    ``UnicodeEncodeError`` after the scan had already finished.
+
+    Only streams that are not UTF-8 and whose error handler raises on
+    unencodable characters (``strict``, or ``surrogateescape`` which Python
+    may pick for redirected stdio) are touched; their encoding is kept, and
+    characters it cannot represent are written as ``?`` instead of aborting
+    the run.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        encoding = (getattr(stream, "encoding", None) or "").lower()
+        if encoding.replace("-", "").replace("_", "") in ("utf8", "utf8sig"):
+            continue
+        errors = getattr(stream, "errors", None) or "strict"
+        if errors not in ("strict", "surrogateescape", "surrogatepass"):
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):
+            # Stream already closed or not reconfigurable; leave it as is.
+            pass
+
 
 def _get_endpoint_from_env() -> str:
     return os.environ.get("MCP_SCANNER_ENDPOINT", "")
 
 
+def _save_results(path: str, results: Any, verbose: bool = False) -> None:
+    """Write scan results to ``path`` as JSON (the ``--output`` flag)."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    if verbose:
+        # stderr, so --raw output on stdout stays valid JSON.
+        print(f"Results saved to {path}", file=sys.stderr)
+
+
+def _status_marker(icon: str, text: str) -> str:
+    """Return ``icon``, or the ASCII ``text`` when stdout cannot encode it.
+
+    On a narrow stdout (cp1252, cp950, ...) _ensure_encodable_stdio() writes
+    every unencodable icon as ``?``, so different statuses would look alike.
+    """
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        icon.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return text
+    return icon
+
+
 def _safety_status_icon(is_safe: Optional[bool]) -> str:
     """Render safe, unsafe, and unknown outcomes distinctly."""
     if is_safe is True:
-        return "✅"
+        return _status_marker("✅", "[SAFE]")
     if is_safe is False:
-        return "⚠️"
-    return "❌"
+        return _status_marker("⚠️", "[UNSAFE]")
+    return _status_marker("❌", "[UNKNOWN]")
+
+
+_TERMINAL_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _escape_control_chars(text: str) -> str:
+    """Return ``text`` with terminal control characters written as ``\\xNN``."""
+    if _TERMINAL_CONTROL_CHARS.search(text) is None:
+        return text
+    return _TERMINAL_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
+def _terminal_safe(value: Any) -> Any:
+    """Return scan data with terminal control characters written as ``\\xNN``.
+
+    Tool names, descriptions and other result fields come from the scanned
+    server. Printed as they are, an ANSI escape sequence in them can erase a
+    line or move the cursor, so the report on screen differs from what the
+    server sent. Every C0 control character except tab and newline, DEL, and
+    every C1 control character is replaced with its ``\\xNN`` form, which
+    keeps it visible without the terminal acting on it. Strings in dicts,
+    lists and tuples are converted in a copy; strings without control
+    characters and other values are returned unchanged. Nested data is walked
+    with an explicit stack, so deeply nested results cannot exceed the
+    recursion limit.
+    """
+    root = [value]
+    pending: List[Tuple[Any, Any]] = [(root, 0)]
+    tuples: List[Tuple[Any, Any]] = []
+    while pending:
+        parent, key = pending.pop()
+        item = parent[key]
+        if isinstance(item, str):
+            parent[key] = _escape_control_chars(item)
+        elif isinstance(item, dict):
+            copy = {
+                _escape_control_chars(k) if isinstance(k, str) else k: v
+                for k, v in item.items()
+            }
+            parent[key] = copy
+            pending.extend((copy, k) for k in copy)
+        elif isinstance(item, (list, tuple)):
+            copy = list(item)
+            parent[key] = copy
+            pending.extend((copy, index) for index in range(len(copy)))
+            if isinstance(item, tuple):
+                tuples.append((parent, key))
+    for parent, key in reversed(tuples):
+        parent[key] = tuple(parent[key])
+    return root[0]
 
 
 def _parse_custom_headers(header_list: Optional[List[str]]) -> Dict[str, str]:
@@ -452,6 +591,67 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
     return _build_behavioral_results(analyzer, findings, source_path)
 
 
+def _display_scan_error(
+    exc: Exception,
+    *,
+    server_url: Optional[str] = None,
+    verbose: bool = False,
+    out: Optional[Console] = None,
+) -> None:
+    """Render a scan-time exception as a Rich panel.
+
+    Shared by scan_mcp_server_direct and main()'s own top-level scan
+    try/except -- the latter is the handler real `mcp-scanner scan ...`
+    invocations actually hit on a connection failure, so it needs the
+    same styling and escaping as scan_mcp_server_direct's, not a
+    separate plain print().
+
+    `out` lets each call site keep its own pre-existing output stream
+    (scan_mcp_server_direct always printed to stdout; main()'s top-level
+    handler always printed to stderr, the conventional stream for a CLI
+    tool's own errors) -- defaults to the shared stdout `console`.
+    """
+    out = out or console
+    if exc.__class__.__name__ in (
+        "MCPConnectionError",
+        "MCPAuthenticationError",
+        "MCPServerNotFoundError",
+    ):
+        tips = ""
+        if verbose and server_url:
+            tips = (
+                "\n\n[bold]Troubleshooting tips:[/bold]\n"
+                f"  - Make sure an MCP server is running at {escape(server_url)}\n"
+                "  - Verify the URL is correct (including protocol and port)\n"
+                "  - Check if the server is accessible from your network"
+            )
+        # soft_wrap=False here, overriding the shared console's default:
+        # a Panel can't let content overflow its border, so with soft
+        # wrapping on, Rich crops the message after the first line
+        # instead of wrapping it -- silently dropping the rest of the
+        # error. Wrapping (not cropping) is what we actually want inside
+        # a bordered box; soft_wrap=True on the console is there for
+        # plain text and table cells, where the alternative is a forced
+        # line break instead of narrower-than-necessary cropping.
+        out.print(
+            Panel(
+                f"{escape(_terminal_safe(str(exc)))}{tips}",
+                title="[bold red]Connection Error[/bold red]",
+                border_style="red",
+            ),
+            soft_wrap=False,
+        )
+        return
+    out.print(
+        Panel(
+            escape(_terminal_safe(str(exc))),
+            title="[bold red]Error scanning server[/bold red]",
+            border_style="red",
+        ),
+        soft_wrap=False,
+    )
+
+
 async def scan_mcp_server_direct(
     server_url: str,
     analyzers: List[AnalyzerEnum],
@@ -510,24 +710,26 @@ async def scan_mcp_server_direct(
         return json_results
 
     except Exception as e:
-        # Handle MCP-specific exceptions gracefully
-        if e.__class__.__name__ in (
+        _display_scan_error(e, server_url=server_url, verbose=verbose)
+        if verbose and e.__class__.__name__ not in (
             "MCPConnectionError",
             "MCPAuthenticationError",
             "MCPServerNotFoundError",
         ):
-            print(f"❌ Connection Error: {e}")
-            if verbose:
-                print("💡 Troubleshooting tips:")
-                print(f"   • Make sure an MCP server is running at {server_url}")
-                print("   • Verify the URL is correct (including protocol and port)")
-                print("   • Check if the server is accessible from your network")
-            return []
-        # All other exceptions
-        print(f"❌ Error scanning server: {e}")
-        if verbose:
             traceback.print_exc()
         return []
+
+
+_SEVERITY_STYLES = {
+    "CRITICAL": "bold white on red",
+    "HIGH": "bold red",
+    "MEDIUM": "bold yellow",
+    "LOW": "bold cyan",
+}
+
+
+def _severity_style(severity: str) -> str:
+    return _SEVERITY_STYLES.get(str(severity).upper(), "bold")
 
 
 def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
@@ -538,36 +740,70 @@ def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
         results: Scan results from the MCP Scanner API
         detailed: Whether to show detailed results
     """
-    print("\n=== MCP Scanner Results ===\n")
+    results = _terminal_safe(results)
+    console.print()
+    console.rule("[bold]MCP Scanner Results[/bold]")
+    console.print()
 
-    print(f"Server URL: {results.get('server_url', 'N/A')}")
+    console.print(f"Server URL: {escape(str(results.get('server_url', 'N/A')))}")
 
     # Display scan results
     scan_results = results.get("scan_results", [])
-    print(f"Tools scanned: {len(scan_results)}")
+    console.print(f"Tools scanned: {len(scan_results)}")
 
     safe_tools = [tool for tool in scan_results if tool.get("is_safe") is True]
     unsafe_tools = [tool for tool in scan_results if tool.get("is_safe") is False]
     incomplete_tools = [tool for tool in scan_results if tool.get("is_safe") is None]
 
-    print(f"Safe tools: {len(safe_tools)}")
-    print(f"Unsafe tools: {len(unsafe_tools)}")
-    print(f"Incomplete tools: {len(incomplete_tools)}")
+    console.print(f"[green]Safe tools: {len(safe_tools)}[/green]")
+    console.print(
+        f"[red]Unsafe tools: {len(unsafe_tools)}[/red]"
+        if unsafe_tools
+        else f"Unsafe tools: {len(unsafe_tools)}"
+    )
+    console.print(f"Incomplete tools: {len(incomplete_tools)}")
 
     if incomplete_tools:
-        print("\n=== Incomplete Tools ===\n")
+        console.print()
+        console.rule("[bold yellow]Incomplete Tools[/bold yellow]")
+        console.print()
         for tool in incomplete_tools:
-            print(
-                f"{tool.get('tool_name', 'Unknown')}: {tool.get('status', 'unknown')}"
+            console.print(
+                f"{escape(str(tool.get('tool_name', 'Unknown')))}: "
+                f"{escape(str(tool.get('status', 'unknown')))}"
             )
             for error in tool.get("analyzer_errors", []):
-                print(f"   {error.get('analyzer', 'Unknown')} analyzer failed")
+                console.print(
+                    f"   {escape(str(error.get('analyzer', 'Unknown')))} analyzer failed"
+                )
 
     # Display unsafe tools
     if unsafe_tools:
-        print("\n=== Unsafe Tools ===\n")
+        console.print()
+        console.rule("[bold red]Unsafe Tools[/bold red]")
+        console.print()
+
+        summary_table = Table(show_header=True, header_style="bold")
+        summary_table.add_column("#", justify="right")
+        summary_table.add_column("Tool")
+        summary_table.add_column("Findings", justify="right")
         for i, tool in enumerate(unsafe_tools, 1):
-            print(f"{i}. {tool.get('tool_name', 'Unknown')}")
+            findings = tool.get("findings", {})
+            total_findings = sum(
+                analyzer_data.get("total_findings", 0)
+                for analyzer_data in findings.values()
+                if isinstance(analyzer_data, dict)
+            )
+            summary_table.add_row(
+                str(i),
+                escape(str(tool.get("tool_name", "Unknown"))),
+                str(total_findings),
+            )
+        console.print(summary_table)
+        console.print()
+
+        for i, tool in enumerate(unsafe_tools, 1):
+            console.print(f"{i}. {escape(str(tool.get('tool_name', 'Unknown')))}")
             findings = tool.get("findings", {})
 
             # Count total findings across all analyzers
@@ -576,7 +812,7 @@ def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
                 for analyzer_data in findings.values()
                 if isinstance(analyzer_data, dict)
             )
-            print(f"   Findings: {total_findings}")
+            console.print(f"   Findings: {total_findings}")
 
             if detailed and findings:
                 finding_num = 1
@@ -590,21 +826,26 @@ def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
                             "_analyzer", ""
                         ).upper()
 
-                        print(
-                            f"   {finding_num}. {analyzer_data.get('threat_summary', 'No summary')}"
+                        threat_summary = escape(
+                            str(analyzer_data.get("threat_summary", "No summary"))
                         )
-                        print(
-                            f"      Severity: {analyzer_data.get('severity', 'Unknown')}"
+                        console.print(f"   {finding_num}. {threat_summary}")
+                        severity = analyzer_data.get("severity", "Unknown")
+                        console.print(
+                            f"      Severity: [{_severity_style(severity)}]"
+                            f"{escape(str(severity))}[/]"
                         )
-                        print(f"      Analyzer: {clean_analyzer_name}")
+                        console.print(f"      Analyzer: {escape(clean_analyzer_name)}")
 
                         # Display threat types if available
                         threat_names = analyzer_data.get("threat_names", [])
                         if threat_names:
-                            threat_display = ", ".join(
-                                [t.replace("_", " ").title() for t in threat_names]
+                            threat_display = escape(
+                                ", ".join(
+                                    t.replace("_", " ").title() for t in threat_names
+                                )
                             )
-                            print(f"      Threats: {threat_display}")
+                            console.print(f"      Threats: {threat_display}")
 
                         # Display MCP Taxonomy if available
                         mcp_taxonomy = analyzer_data.get("mcp_taxonomy")
@@ -616,23 +857,30 @@ def display_results(results: Dict[str, Any], detailed: bool = False) -> None:
                             description = mcp_taxonomy.get("description")
 
                             if aitech:
-                                print(f"      Technique: {aitech} - {aitech_name}")
+                                console.print(
+                                    f"      Technique: {escape(str(aitech))} - "
+                                    f"{escape(str(aitech_name))}"
+                                )
                             if aisubtech:
-                                print(
-                                    f"      Sub-Technique: {aisubtech} - {aisubtech_name}"
+                                console.print(
+                                    f"      Sub-Technique: {escape(str(aisubtech))} - "
+                                    f"{escape(str(aisubtech_name))}"
                                 )
                             if description:
-                                print(f"      Description: {description}")
+                                console.print(
+                                    f"      Description: {escape(str(description))}"
+                                )
 
-                        print()
+                        console.print()
                         finding_num += 1
-            print()
+            console.print()
 
 
 def display_prompt_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display prompt scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -674,6 +922,7 @@ def display_resource_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display resource scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -691,21 +940,17 @@ def display_resource_results_table(
         status = result.get("status", "unknown")
 
         if status in {"completed", "partial"}:
-            status_icon = _safety_status_icon(result.get("is_safe"))
+            status_icon = _safety_status_icon(_cli_resource_is_safe(result))
         elif status == "skipped":
-            status_icon = "⏭️"
+            status_icon = _status_marker("⏭️", "[SKIPPED]")
         else:
-            status_icon = "❌"
+            status_icon = _status_marker("❌", "[FAILED]")
 
-        resource_name = result.get("resource_name", "Unknown")
+        resource_name = _resource_display_name(result)
         uri = result.get("resource_uri", "N/A")
         uri_short = uri[:40] + "..." if len(uri) > 40 else uri
         mime_type = result.get("resource_mime_type", "unknown")
-        findings_count = (
-            len(result.get("findings", []))
-            if status in {"completed", "partial"}
-            else "-"
-        )
+        findings_count = _resource_table_findings(result)
 
         table_data.append(
             [status_icon, resource_name, uri_short, mime_type, findings_count, status]
@@ -719,9 +964,9 @@ def display_resource_results_table(
     partial = [r for r in results if r.get("status") == "partial"]
     skipped = [r for r in results if r.get("status") == "skipped"]
     failed = [r for r in results if r.get("status") == "failed"]
-    safe = sum(1 for r in results if r.get("is_safe") is True)
-    unsafe = sum(1 for r in results if r.get("is_safe") is False)
-    unknown = sum(1 for r in results if r.get("is_safe") is None)
+    safe = sum(1 for r in results if _cli_resource_is_safe(r) is True)
+    unsafe = sum(1 for r in results if _cli_resource_is_safe(r) is False)
+    unknown = sum(1 for r in results if _cli_resource_is_safe(r) is None)
 
     print(
         f"\n📊 Summary: {len(results)} total | {len(completed)} completed | {len(partial)} partial | {len(skipped)} skipped | {len(failed)} failed"
@@ -740,6 +985,7 @@ def display_prompt_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Prompt Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Prompts scanned: {len(results)}")
@@ -819,6 +1065,76 @@ def display_prompt_results(
             print()
 
 
+def _is_template_discovery(result: Any) -> bool:
+    """The synthetic row for a failed resources/templates/list call."""
+    return Scanner.is_template_listing_failure(result)
+
+
+def _cli_resource_is_safe(result: Any) -> Optional[bool]:
+    """Public safety. A failed template listing is incomplete coverage."""
+    if _is_template_discovery(result):
+        return None
+    if isinstance(result, dict):
+        return result.get("is_safe")
+    return getattr(result, "is_safe", None)
+
+
+def _resource_table_findings(result: Dict[str, Any]) -> Any:
+    """Finding cell. A failed infrastructure row shows the error type."""
+    status = result.get("status", "unknown")
+    if status in {"completed", "partial"}:
+        return len(result.get("findings") or [])
+    for finding in _infrastructure_findings(result):
+        details = finding.get("details") or {}
+        error_type = details.get("error_type") if isinstance(details, dict) else None
+        if error_type:
+            return str(error_type)
+    return "-"
+
+
+def _infrastructure_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        finding
+        for finding in (result.get("findings") or [])
+        if finding.get("threat_category") == "ANALYZER INFRASTRUCTURE"
+    ]
+
+
+def _template_metadata_analyzed(result: Dict[str, Any]) -> bool:
+    """True when analyzers ran on the template's advertised metadata.
+
+    A failed status with analyzer errors means every invocation failed
+    after the metadata was sent. A coverage limit has no analyzer errors
+    because the analyzers were not called.
+    """
+    if result.get("status") in {"completed", "partial"}:
+        return True
+    return bool(result.get("analyzer_errors"))
+
+
+def _resource_display_name(result: Dict[str, Any]) -> str:
+    """Label a template so its description scan is not read as a body scan."""
+    name = result.get("resource_name") or "Unknown"
+    if result.get("is_template") and not _is_template_discovery(result):
+        if _template_metadata_analyzed(result):
+            return f"{name} (template description)"
+        if result.get("status") == "skipped":
+            return f"{name} (template skipped)"
+        return f"{name} (template not scanned)"
+    return name
+
+
+def _print_resource_identity(resource: Dict[str, Any]) -> None:
+    print(f"   URI: {resource.get('resource_uri', 'N/A')}")
+    print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+    if _is_template_discovery(resource):
+        print("   Template listing did not finish.")
+    elif resource.get("is_template") and _template_metadata_analyzed(resource):
+        print("   Scanned template metadata; the resource body was not read.")
+    elif resource.get("is_template"):
+        print("   Template metadata was not scanned.")
+
+
 def display_resource_results(
     results: List[Dict[str, Any]], server_url: str, detailed: bool = False
 ) -> None:
@@ -830,6 +1146,7 @@ def display_resource_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Resource Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Resources found: {len(results)}")
@@ -844,24 +1161,42 @@ def display_resource_results(
     print(f"Skipped: {len(skipped)}")
     print(f"Failed: {len(failed)}")
 
-    safe_resources = [r for r in results if r.get("is_safe") is True]
-    unsafe_resources = [r for r in results if r.get("is_safe") is False]
-    incomplete_resources = [r for r in results if r.get("is_safe") is None]
+    safe_resources = [r for r in results if _cli_resource_is_safe(r) is True]
+    unsafe_resources = [r for r in results if _cli_resource_is_safe(r) is False]
+    incomplete_resources = [
+        r for r in results if _cli_resource_is_safe(r) is None
+    ]
 
     print(f"Safe resources: {len(safe_resources)}")
     print(f"Unsafe resources: {len(unsafe_resources)}")
     print(f"Incomplete resources: {len(incomplete_resources)}")
+    template_count = sum(
+        1
+        for r in results
+        if r.get("is_template")
+        and not _is_template_discovery(r)
+        and _template_metadata_analyzed(r)
+    )
+    if template_count:
+        print(
+            f"Template descriptions: {template_count} "
+            "(resource bodies were not read)"
+        )
 
     # Display unsafe resources
     if unsafe_resources:
         print("\n=== Unsafe Resources ===\n")
         for i, resource in enumerate(unsafe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
 
             findings = resource.get("findings", [])
             print(f"   Findings: {len(findings)}")
+            if not detailed:
+                for finding in _infrastructure_findings(resource):
+                    summary = finding.get("summary") or ""
+                    if summary:
+                        print(f"   {summary}")
 
             if detailed and findings:
                 for j, finding in enumerate(findings, 1):
@@ -903,8 +1238,15 @@ def display_resource_results(
         print("\n=== Incomplete Resources ===\n")
         for resource in incomplete_resources:
             print(
-                f"{resource.get('resource_name', 'Unknown')}: {resource.get('status', 'unknown')}"
+                f"{_resource_display_name(resource)}: "
+                f"{resource.get('status', 'unknown')}"
             )
+            if _is_template_discovery(resource):
+                print("   Template listing did not finish.")
+            for finding in _infrastructure_findings(resource):
+                summary = finding.get("summary") or ""
+                if summary:
+                    print(f"   {summary}")
             for error in resource.get("analyzer_errors", []):
                 print(f"   {error.get('analyzer', 'Unknown')} analyzer failed")
 
@@ -912,18 +1254,16 @@ def display_resource_results(
     if detailed and safe_resources:
         print("\n=== Safe Resources ===\n")
         for i, resource in enumerate(safe_resources, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
     # Display skipped resources if any
     if skipped and detailed:
         print("\n=== Skipped Resources ===\n")
         for i, resource in enumerate(skipped, 1):
-            print(f"{i}. {resource.get('resource_name', 'Unknown')}")
-            print(f"   URI: {resource.get('resource_uri', 'N/A')}")
-            print(f"   MIME Type: {resource.get('resource_mime_type', 'unknown')}")
+            print(f"{i}. {_resource_display_name(resource)}")
+            _print_resource_identity(resource)
             print()
 
 
@@ -931,6 +1271,7 @@ def display_instructions_results_table(
     results: List[Dict[str, Any]], server_url: str
 ) -> None:
     """Display instructions scan results in table format."""
+    results = _terminal_safe(results)
     try:
         from tabulate import tabulate
     except ImportError:
@@ -996,6 +1337,7 @@ def display_instructions_results(
         server_url: The server URL that was scanned
         detailed: Whether to show detailed results
     """
+    results = _terminal_safe(results)
     print("\n=== MCP Instructions Scanner Results ===\n")
     print(f"Server URL: {server_url}")
     print(f"Instructions scanned: {len(results)}")
@@ -1087,8 +1429,27 @@ def display_instructions_results(
             print()
 
 
+def _static_scan_label(args: argparse.Namespace) -> str:
+    """Report label for ``static`` scans: the files that were scanned.
+
+    ``static`` reads local JSON files and never contacts a server, so the
+    global ``--server-url`` default must not be shown as the scan target.
+    """
+    files = [
+        path
+        for path in (
+            getattr(args, "tools", None),
+            getattr(args, "prompts", None),
+            getattr(args, "resources", None),
+        )
+        if path
+    ]
+    return f"static:{','.join(files)}"
+
+
 async def main():
     """Main entry point for the script."""
+    behavioral_incomplete_reasons: List[str] = []
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -1137,7 +1498,7 @@ async def main():
     )
     p_static.add_argument(
         "--mime-types",
-        default="text/plain,text/html",
+        default=",".join(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES),
         help="Comma-separated MIME types for resource scanning (default: %(default)s)",
     )
 
@@ -1210,7 +1571,7 @@ async def main():
     )
     p_resources.add_argument(
         "--mime-types",
-        default="text/plain,text/html",
+        default=",".join(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES),
         help="Comma-separated list of allowed MIME types (default: %(default)s)",
     )
 
@@ -1226,6 +1587,13 @@ async def main():
     p_instructions.add_argument(
         "--bearer-token",
         help="Bearer token for authentication",
+    )
+    p_instructions.add_argument(
+        "--header",
+        action="append",
+        dest="custom_headers",
+        metavar="NAME:VALUE",
+        help="Custom HTTP header in format 'Name: Value'. Can be specified multiple times.",
     )
 
     p_protocol = subparsers.add_parser(
@@ -1246,7 +1614,11 @@ async def main():
         help="Path to a file or directory to scan with VirusTotal",
     )
     p_virustotal.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_virustotal.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1279,6 +1651,8 @@ async def main():
     p_behavioral.add_argument(
         "--output",
         "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
         help="Save scan results to a file",
     )
     p_behavioral.add_argument(
@@ -1315,7 +1689,11 @@ async def main():
         "--version", help="Specific package version (default: latest)"
     )
     p_pypi.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_pypi.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1365,7 +1743,11 @@ async def main():
         "--version", help="Specific package version (default: latest)"
     )
     p_npm.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_npm.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1432,7 +1814,11 @@ async def main():
         help="Disable pip for dependency resolution (use with --no-deps for pinned inputs)",
     )
     p_vuln_pkgs.add_argument(
-        "--output", "-o", help="Save scan results to a file"
+        "--output",
+        "-o",
+        # SUPPRESS keeps a top-level --output given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Save scan results to a file",
     )
     p_vuln_pkgs.add_argument(
         "--verbose", "-v", action="store_true", help="Print verbose output"
@@ -1480,6 +1866,8 @@ async def main():
     )
     p_stdio.add_argument(
         "--stderr-file",
+        # SUPPRESS keeps a top-level --stderr-file given before the subcommand
+        default=argparse.SUPPRESS,
         help="Redirect server stderr to this file (useful for debugging startup messages that may corrupt JSON output)",
     )
     p_stdio.add_argument(
@@ -1506,6 +1894,12 @@ async def main():
         "--bearer-token",
         help="Bearer token for authentication",
     )
+    p_config.add_argument(
+        "--stderr-file",
+        # SUPPRESS keeps a top-level --stderr-file given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Redirect stderr of stdio servers in the config to this file",
+    )
 
     # Known-configs subcommand
     p_known_configs = subparsers.add_parser(
@@ -1515,6 +1909,12 @@ async def main():
     p_known_configs.add_argument(
         "--bearer-token",
         help="Bearer token for authentication",
+    )
+    p_known_configs.add_argument(
+        "--stderr-file",
+        # SUPPRESS keeps a top-level --stderr-file given before the subcommand
+        default=argparse.SUPPRESS,
+        help="Redirect stderr of stdio servers in the configs to this file",
     )
 
     # API key and endpoint configuration
@@ -1670,7 +2070,7 @@ async def main():
     )
     parser.add_argument(
         "--severity-filter",
-        choices=["all", "high", "unknown", "medium", "low", "safe"],
+        choices=[s.value for s in SeverityFilter],
         default="all",
         help="Filter results by severity level (default: %(default)s)",
     )
@@ -1810,6 +2210,28 @@ async def main():
             if AnalyzerEnum.SCHEMA in selected_analyzers:
                 analyzers.append(SchemaReferenceAnalyzer())
 
+            if AnalyzerEnum.READINESS in selected_analyzers:
+                analyzers.append(ReadinessAnalyzer())
+
+            # Say so instead of dropping a requested analyzer without a word:
+            # the report would otherwise look like it had run and found
+            # nothing. META runs after the scan, below.
+            static_supported = {
+                AnalyzerEnum.YARA,
+                AnalyzerEnum.LLM,
+                AnalyzerEnum.API,
+                AnalyzerEnum.SCHEMA,
+                AnalyzerEnum.READINESS,
+                AnalyzerEnum.META,
+            }
+            for analyzer in selected_analyzers:
+                if analyzer not in static_supported:
+                    print(
+                        f"Warning: {analyzer.value} analyzer is not supported by "
+                        "the static subcommand and was not run",
+                        file=sys.stderr,
+                    )
+
             if not analyzers:
                 print(
                     "Error: No analyzers available. Set appropriate API keys or use YARA.",
@@ -1868,9 +2290,11 @@ async def main():
 
             # Scan resources
             if resources_file:
-                mime_types = getattr(args, "mime_types", "text/plain,text/html")
+                mime_types = getattr(args, "mime_types", None)
                 mime_types_list = (
-                    mime_types.split(",") if mime_types else ["text/plain", "text/html"]
+                    mime_types.split(",")
+                    if mime_types
+                    else list(MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES)
                 )
                 resources_results = await static.scan_resources_file(
                     resources_file, allowed_mime_types=mime_types_list
@@ -1989,27 +2413,43 @@ async def main():
             cfg = _build_config(selected_analyzers)
             scanner = Scanner(cfg, rules_dir=args.rules_path)
             auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
-            scan_results = await scanner.scan_mcp_config_file(
-                args.config_path,
-                analyzers=selected_analyzers,
-                auth=auth,
-                expand_vars_default=args.expand_vars,
-            )
+            stderr_file = getattr(args, "stderr_file", None)
+            errlog = open(stderr_file, "w") if stderr_file else None
+            try:
+                scan_results = await scanner.scan_mcp_config_file(
+                    args.config_path,
+                    analyzers=selected_analyzers,
+                    auth=auth,
+                    expand_vars_default=args.expand_vars,
+                    errlog=errlog,
+                )
+            finally:
+                if errlog:
+                    errlog.close()
             results = await results_to_json(scan_results)
 
         elif args.cmd == "known-configs":
             cfg = _build_config(selected_analyzers)
             scanner = Scanner(cfg, rules_dir=args.rules_path)
             auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
-            results_by_cfg = await scanner.scan_well_known_mcp_configs(
-                analyzers=selected_analyzers,
-                auth=auth,
-                expand_vars_default=args.expand_vars,
-            )
+            stderr_file = getattr(args, "stderr_file", None)
+            errlog = open(stderr_file, "w") if stderr_file else None
+            try:
+                results_by_cfg = await scanner.scan_well_known_mcp_configs(
+                    analyzers=selected_analyzers,
+                    auth=auth,
+                    expand_vars_default=args.expand_vars,
+                    errlog=errlog,
+                )
+            finally:
+                if errlog:
+                    errlog.close()
             if args.raw:
                 output = {}
                 for cfg_path, scan_results in results_by_cfg.items():
                     output[cfg_path] = await results_to_json(scan_results)
+                if args.output:
+                    _save_results(args.output, output, args.verbose)
                 print(json.dumps(output, indent=2))
                 return
             flattened = []
@@ -2118,13 +2558,19 @@ async def main():
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
                         "status": result.status,
-                        "is_safe": result.is_safe,
+                        "is_listing_failure": bool(
+                            getattr(result, "is_listing_failure", False)
+                        ),
+                        "is_safe": _cli_resource_is_safe(result),
                         "analyzer_errors": result.analyzer_errors,
                         "findings": [
                             {
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy
@@ -2149,14 +2595,21 @@ async def main():
                         "resource_uri": str(r.resource_uri),
                         "resource_name": r.resource_name,
                         "resource_mime_type": r.resource_mime_type,
+                        "is_template": getattr(r, "is_template", False),
+                        "is_listing_failure": bool(
+                            getattr(r, "is_listing_failure", False)
+                        ),
                         "status": r.status,
-                        "is_safe": r.is_safe,
+                        "is_safe": _cli_resource_is_safe(r),
                         "analyzer_errors": r.analyzer_errors,
                         "findings": [
                             {
                                 "severity": f.severity,
                                 "summary": f.summary,
                                 "analyzer": f.analyzer,
+                                "threat_category": getattr(
+                                    f, "threat_category", None
+                                ),
                                 "details": f.details,
                                 "mcp_taxonomy": (
                                     f.mcp_taxonomy
@@ -2173,7 +2626,10 @@ async def main():
         elif args.cmd == "instructions":
             cfg = _build_config(selected_analyzers)
             scanner = Scanner(cfg, rules_dir=args.rules_path)
-            auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
+            custom_headers = _parse_custom_headers(
+                getattr(args, "custom_headers", None)
+            )
+            auth = _create_auth_with_headers(args.bearer_token, custom_headers)
 
             # Scan server instructions
             result = await scanner.scan_remote_server_instructions(
@@ -2298,13 +2754,6 @@ async def main():
                     summary.get("not_found", 0),
                 )
 
-            # Save output if requested
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
-
         elif args.cmd == "behavioral":
             # Behavioral analyzer - scan local source code
             # This follows the same pattern as other analyzers but operates on source files
@@ -2321,6 +2770,39 @@ async def main():
                 source_path, context={"file_path": source_path}
             )
 
+            # Zero findings after every LLM call (or parse) failed is not a
+            # clean result. Use the same guard as pypi-scan / npm-scan so CI
+            # can't read a scan that analysed nothing as safe.
+            from mcpscanner.core.pypi_scanner import analysis_scan_status
+
+            # Functions whose alignment check errored come back as synthetic
+            # UNKNOWN findings, which are not a verdict and are dropped from
+            # the output below. Judge the scan on the remaining findings.
+            conclusive_findings = [
+                f
+                for f in findings
+                if (getattr(f, "severity", "") or "").upper() != "UNKNOWN"
+            ]
+            errored_functions = sorted(
+                {
+                    str(
+                        (getattr(f, "details", None) or {}).get("function_name")
+                        or "unknown"
+                    )
+                    for f in findings
+                    if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
+                }
+            )
+            if analysis_scan_status(analyzer, conclusive_findings) == "error":
+                # Nothing conclusive was analysed at all.
+                print(
+                    "Scan Error: behavioral scan could not be completed "
+                    "reliably: analysis failed and no conclusive finding remains "
+                    "(see log); "
+                    "zero findings is not a safe verdict",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             # Build a result entry for every analyzed MCP tool — including
             # tools with no findings (is_safe=True). This ensures the scan
             # output enumerates ALL tools detected during the scan, not only
@@ -2348,12 +2830,35 @@ async def main():
 
             results = filtered_results
 
-            # Save output if requested
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
+            # A verdict is only a finding this command reports. The filter
+            # above drops VULNERABILITY rows, so they must not hide a failed
+            # alignment call. With no unsafe row left, report the completed
+            # tools, then exit 1 after the output is written so CI does not
+            # read the scan as clean.
+            has_verdict = any(not result.get("is_safe", False) for result in results)
+            # Failures that never produced an UNKNOWN row (an unreadable file,
+            # an extraction crash, a skipped_error without a synthetic finding)
+            # are only visible in the analyzer's tallies, so check those too.
+            had_analysis_failure = bool(errored_functions) or (
+                analysis_scan_status(analyzer, []) == "error"
+            )
+            if had_analysis_failure and not has_verdict:
+                failed_scope = (
+                    "alignment check failed for " + ", ".join(errored_functions)
+                    if errored_functions
+                    else "analysis failed for part of the source"
+                )
+                if not results:
+                    # Nothing left to report: fail before writing an empty,
+                    # clean-looking result to stdout or --output.
+                    print(
+                        "Scan Error: behavioral scan could not be completed "
+                        f"reliably: {failed_scope} (see log) and no tool "
+                        "could be reported; zero findings is not a safe verdict",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                behavioral_incomplete_reasons = [failed_scope]
 
         elif args.cmd == "pypi-scan":
             from mcpscanner.core.pypi_scanner import (
@@ -2401,12 +2906,6 @@ async def main():
                         file=sys.stderr,
                     )
                     sys.exit(1)
-
-                if args.output:
-                    with open(args.output, "w", encoding="utf-8") as f:
-                        json.dump(results, f, indent=2)
-                    if args.verbose:
-                        print(f"Results saved to {args.output}")
 
             except DockerNotAvailableError as e:
                 print(f"Error: {e}", file=sys.stderr)
@@ -2467,12 +2966,6 @@ async def main():
                     )
                     sys.exit(1)
 
-                if args.output:
-                    with open(args.output, "w", encoding="utf-8") as f:
-                        json.dump(results, f, indent=2)
-                    if args.verbose:
-                        print(f"Results saved to {args.output}")
-
             except DockerNotAvailableError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
@@ -2484,7 +2977,6 @@ async def main():
                 sys.exit(1)
 
         elif args.cmd == "vulnerable-package":
-            import os
             from mcpscanner.core.analyzers.vulnerable_package_analyzer import VulnerablePackageAnalyzer
             from mcpscanner.config.constants import MCPScannerConstants as CONSTANTS
 
@@ -2549,6 +3041,29 @@ async def main():
                         "is_safe": False,
                         "findings": {"vulnerable_package_analyzer": analyzer_finding},
                     })
+            elif analyzer.last_skip_reason:
+                # Nothing was audited, so this is not a clean result.
+                results.append({
+                    "package_name": scan_path,
+                    "vulnerability_description": (
+                        f"Vulnerable package scan of {os.path.basename(scan_path)} "
+                        f"skipped: {analyzer.last_skip_reason}"
+                    ),
+                    "status": "skipped",
+                    "is_safe": None,
+                    "findings": {
+                        "vulnerable_package_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": (
+                                f"Not audited: {analyzer.last_skip_reason}"
+                            ),
+                            "threat_names": [],
+                            "total_findings": 0,
+                            "mcp_taxonomies": [],
+                            "status": "skipped",
+                        }
+                    },
+                })
             else:
                 results.append({
                     "package_name": scan_path,
@@ -2574,12 +3089,6 @@ async def main():
                     summary.get("vulnerable_packages", 0),
                     summary.get("total_vulnerabilities", 0),
                 )
-
-            if args.output:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2)
-                if args.verbose:
-                    print(f"Results saved to {args.output}")
 
             selected_analyzers = [AnalyzerEnum.VULNERABLE_PACKAGE]
 
@@ -2629,26 +3138,40 @@ async def main():
         elif args.scan_known_configs or args.config_path:
             cfg = _build_config(selected_analyzers)
             scanner = Scanner(cfg, rules_dir=args.rules_path)
+            stderr_file = getattr(args, "stderr_file", None)
+            errlog = open(stderr_file, "w") if stderr_file else None
             if args.config_path:
                 auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
-                scan_results = await scanner.scan_mcp_config_file(
-                    args.config_path,
-                    analyzers=selected_analyzers,
-                    auth=auth,
-                    expand_vars_default=args.expand_vars,
-                )
+                try:
+                    scan_results = await scanner.scan_mcp_config_file(
+                        args.config_path,
+                        analyzers=selected_analyzers,
+                        auth=auth,
+                        expand_vars_default=args.expand_vars,
+                        errlog=errlog,
+                    )
+                finally:
+                    if errlog:
+                        errlog.close()
                 results = await results_to_json(scan_results)
             else:
                 auth = Auth.bearer(args.bearer_token) if args.bearer_token else None
-                results_by_cfg = await scanner.scan_well_known_mcp_configs(
-                    analyzers=selected_analyzers,
-                    auth=auth,
-                    expand_vars_default=args.expand_vars,
-                )
+                try:
+                    results_by_cfg = await scanner.scan_well_known_mcp_configs(
+                        analyzers=selected_analyzers,
+                        auth=auth,
+                        expand_vars_default=args.expand_vars,
+                        errlog=errlog,
+                    )
+                finally:
+                    if errlog:
+                        errlog.close()
                 if args.raw:
                     output = {}
                     for cfg_path, scan_results in results_by_cfg.items():
                         output[cfg_path] = await results_to_json(scan_results)
+                    if args.output:
+                        _save_results(args.output, output, args.verbose)
                     print(json.dumps(output, indent=2))
                     return
                 flattened = []
@@ -2690,8 +3213,16 @@ async def main():
                     )
                     results = await results_to_json(results_raw)
 
+        if args.output:
+            _save_results(args.output, results, args.verbose)
+
     except Exception as e:
-        print(f"Error during scanning: {e}", file=sys.stderr)
+        _display_scan_error(
+            e,
+            server_url=getattr(args, "server_url", None),
+            verbose=getattr(args, "verbose", False),
+            out=error_console,
+        )
         sys.exit(1)
 
     # Display the results using the new report generator
@@ -2729,6 +3260,8 @@ async def main():
             if getattr(args, "version", None):
                 pkg_spec = f"{args.package}@{args.version}"
             server_label = f"npm:{pkg_spec}"
+        elif hasattr(args, "cmd") and args.cmd == "static":
+            server_label = _static_scan_label(args)
         elif AnalyzerEnum.BEHAVIORAL in selected_analyzers and args.source_path:
             server_label = f"behavioral:{args.source_path}"
         elif args.stdio_command:
@@ -2806,21 +3339,8 @@ async def main():
         else:
             output_format = OutputFormat.SUMMARY
 
-        # Determine severity filter
-        if args.severity_filter == "all":
-            severity_filter = SeverityFilter.ALL
-        elif args.severity_filter == "high":
-            severity_filter = SeverityFilter.HIGH
-        elif args.severity_filter == "unknown":
-            severity_filter = SeverityFilter.UNKNOWN
-        elif args.severity_filter == "medium":
-            severity_filter = SeverityFilter.MEDIUM
-        elif args.severity_filter == "low":
-            severity_filter = SeverityFilter.LOW
-        elif args.severity_filter == "safe":
-            severity_filter = SeverityFilter.SAFE
-        else:
-            severity_filter = SeverityFilter.ALL
+        # argparse restricts --severity-filter to SeverityFilter values
+        severity_filter = SeverityFilter(args.severity_filter)
 
         # Generate and display report
         formatted_output = formatter.format_output(
@@ -2830,7 +3350,7 @@ async def main():
             severity_filter=severity_filter,
             show_safe=not args.hide_safe,
         )
-        print(formatted_output)
+        print(_terminal_safe(formatted_output))
 
     elif args.raw:
         print(json.dumps(results, indent=2))
@@ -2862,6 +3382,8 @@ async def main():
             server_label = f"npm:{pkg_spec}"
         elif hasattr(args, "cmd") and args.cmd == "vulnerable-package":
             server_label = f"vulnerable-package:{args.scan_path}"
+        elif hasattr(args, "cmd") and args.cmd == "static":
+            server_label = _static_scan_label(args)
 
         # Handle prompts, resources, and instructions with detailed view
         if hasattr(args, "cmd") and args.cmd == "prompts":
@@ -2877,10 +3399,20 @@ async def main():
                 "requested_analyzers": [AnalyzerEnum.VULNERABLE_PACKAGE],
             }
             formatter = ReportGenerator(results_dict)
-            print(formatter.format_output(format_type=OutputFormat.DETAILED))
+            report = formatter.format_output(format_type=OutputFormat.DETAILED)
+            print(_terminal_safe(report))
         else:
             results_dict = {"server_url": server_label, "scan_results": results}
             display_results(results_dict, detailed=args.detailed)
+
+    if behavioral_incomplete_reasons:
+        print(
+            "Scan Error: behavioral scan could not be completed reliably: "
+            + "; ".join(behavioral_incomplete_reasons)
+            + " (see log); the other tools are reported above",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def cli_entry_point():
@@ -2888,6 +3420,8 @@ def cli_entry_point():
     import sys
     import logging
     import warnings
+
+    _ensure_encodable_stdio()
 
     # Suppress warnings from MCP library cleanup issues
     warnings.filterwarnings(
@@ -2928,4 +3462,5 @@ def cli_entry_point():
 
 
 if __name__ == "__main__":
+    _ensure_encodable_stdio()
     asyncio.run(main())
