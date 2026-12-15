@@ -768,8 +768,8 @@ class TestDisplayResults:
 class TestStaticSubcommandCLI:
     """Test cases for the static subcommand CLI integration."""
 
-    @pytest.fixture
-    def tools_json_file(self, tmp_path):
+    @pytest.fixture(params=["utf-8", "utf-8-sig"])
+    def tools_json_file(self, tmp_path, request):
         """Create a temporary tools JSON file."""
         tools_data = {
             "tools": [
@@ -781,7 +781,7 @@ class TestStaticSubcommandCLI:
             ]
         }
         file_path = tmp_path / "tools.json"
-        with open(file_path, "w") as f:
+        with open(file_path, "w", encoding=request.param) as f:
             json.dump(tools_data, f)
         return str(file_path)
 
