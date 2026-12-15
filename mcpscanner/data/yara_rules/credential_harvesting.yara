@@ -46,7 +46,7 @@ rule credential_harvesting{
         // are written (e.g. `API_KEY="sk-..."`, `apiKey: ghp_…`,
         // `OPENAI_API_KEY=…`). Provider-specific tokens (AKIA, ghp_,
         // sk-, Bearer) keep their own dedicated alternatives.
-        $api_credentials = /\b[Aa][Pp][Ii][\_\-]?[Kk][Ee][Yy][^A-Za-z0-9\n]{1,24}[A-Za-z0-9_\-]{16,512}|[Bb]earer\s+[A-Za-z0-9\-_]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{48}/
+        $api_credentials = /\b[Aa][Pp][Ii][\_\-]?[Kk][Ee][Yy][^A-Za-z0-9\n]{1,24}[A-Za-z0-9_\-]{16,512}|[Bb]earer\s+[A-Za-z0-9\-_]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{48}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/
 
         // SSH keys, certificates and credential file content (consolidated).
         // The algorithm prefixes are optional parts of a "PRIVATE KEY" label:

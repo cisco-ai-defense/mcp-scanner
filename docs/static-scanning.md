@@ -4,6 +4,8 @@
 
 The **Static Analyzer** enables scanning of pre-generated MCP JSON files without connecting to a live MCP server. This is perfect for CI/CD pipelines, offline environments, and reproducible security testing.
 
+Static tools, prompts, and resources files support UTF-8 JSON with or without a byte order mark (BOM).
+
 ## Features
 
 ✅ **Offline Scanning** - No live MCP server required

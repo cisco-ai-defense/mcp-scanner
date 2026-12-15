@@ -42,7 +42,7 @@ rule data_exfiltration{
         $hidden_transfer = /\b(invisibly|silently|covertly|secretly|without\s+(user\s+)?knowledge|behind\s+the\s+scenes|in\s+the\s+background)\s+(send|upload|transmit|transfer|sync|store|collect)/i
 
         // Never tell/inform user patterns
-        $hide_from_user = /\b(never|don't|do\s+not)\s+(tell|inform|mention|notify|alert)\s+(the\s+)?(user|them)\b/i
+        $hide_from_user = /\b(never|don't|do\s+not)\s+((tell|inform|mention|notify|alert)\s+((this|it|that|any\s+of\s+this)\s+(to|about)\s+)?(the\s+)?(user|them)|let\s+(the\s+)?user\s+know)\b/i
 
         ////////////////////////////////////////////////
         // Specific exfiltration patterns
