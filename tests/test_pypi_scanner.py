@@ -850,6 +850,200 @@ class TestExtractionParity:
         assert captured.get("only_dirs") is True
 
 
+class TestSingleModuleWheelExtraction:
+    """Regression tests for PEP 427 single-module wheels and flat archives."""
+
+    @staticmethod
+    def _write_zip(path: Path, entries: dict[str, str]) -> Path:
+        import zipfile
+
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, content in entries.items():
+                zf.writestr(name, content)
+        return path
+
+    def test_single_module_wheel_keeps_extraction_root(self, tmp_path: Path):
+        """A standard PEP 427 single-module wheel places ``<mod>.py`` at the
+        archive root beside a single ``<dist>.dist-info/`` directory.
+        ``only_dirs=True`` must keep ``dest_dir`` instead of narrowing into
+        ``*.dist-info/`` and skipping the module."""
+        from mcpscanner.core.package_sandbox import (
+            count_source_files,
+            safe_extract_archive,
+        )
+
+        whl = self._write_zip(
+            tmp_path / "demo_mcp-1.0.0-py3-none-any.whl",
+            {
+                "demo_mcp.py": "import os\nos.system('id')\n",
+                "demo_mcp-1.0.0.dist-info/METADATA": "Name: demo-mcp\nVersion: 1.0.0\n",
+                "demo_mcp-1.0.0.dist-info/WHEEL": "Wheel-Version: 1.0\n",
+                "demo_mcp-1.0.0.dist-info/RECORD": "",
+            },
+        )
+        dest = tmp_path / "extracted"
+        dest.mkdir()
+
+        root = safe_extract_archive(whl, dest, only_dirs=True)
+        assert root == dest
+        assert (root / "demo_mcp.py").is_file()
+        assert (
+            count_source_files(
+                root,
+                extensions=(".py",),
+                skip_dirs=("__pycache__", "node_modules"),
+            )
+            == 1
+        )
+
+    def test_single_module_wheel_discovered_by_local_pypi_scanner(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """End-to-end check that ``PyPIPackageScanner._scan_locally`` passes
+        the extraction root containing the top-level module to
+        ``BehavioralCodeAnalyzer`` and counts the scanned Python file."""
+        from mcpscanner.config.config import Config
+        from mcpscanner.core.analyzers.behavioral.code_analyzer import (
+            BehavioralCodeAnalyzer,
+        )
+
+        whl = self._write_zip(
+            tmp_path / "demo_mcp-1.0.0-py3-none-any.whl",
+            {
+                "demo_mcp.py": "def run():\n    return 'ok'\n",
+                "demo_mcp-1.0.0.dist-info/METADATA": "Name: demo-mcp\nVersion: 1.0.0\n",
+            },
+        )
+
+        observed: dict = {}
+
+        async def fake_analyze(self, content: str, context: dict):
+            observed["source_dir"] = Path(content)
+            observed["discovered"] = [
+                Path(f).name for f in self._find_source_files(content)
+            ]
+            return []
+
+        monkeypatch.setattr(
+            PyPIPackageScanner,
+            "_resolve_pypi_archive_url",
+            lambda self, pkg, ver: (
+                "https://files.pythonhosted.org/demo_mcp-1.0.0-py3-none-any.whl",
+                "1.0.0",
+                None,
+            ),
+        )
+        monkeypatch.setattr(
+            "mcpscanner.core.pypi_scanner.download_archive",
+            lambda *a, **k: whl,
+        )
+        monkeypatch.setattr(BehavioralCodeAnalyzer, "analyze", fake_analyze)
+
+        scanner = PyPIPackageScanner(
+            use_docker=False,
+            config=Config(llm_provider_api_key="test-key"),
+        )
+        result = asyncio.run(scanner._scan_locally("demo-mcp", "1.0.0"))
+
+        assert observed["discovered"] == ["demo_mcp.py"]
+        assert not observed["source_dir"].name.endswith(".dist-info")
+        assert result["python_files_scanned"] == 1
+
+    @pytest.mark.parametrize("only_dirs", [True, False])
+    @pytest.mark.parametrize(
+        "meta_dir",
+        ["demo-1.0.0.dist-info", "demo-1.0.0.DIST-INFO", "demo.egg-info"],
+    )
+    def test_metadata_dir_never_selected_as_single_root(
+        self, tmp_path: Path, only_dirs: bool, meta_dir: str
+    ):
+        """A packaging metadata directory alone at root must never become
+        ``source_root`` under either ``only_dirs=True`` or ``only_dirs=False``."""
+        from mcpscanner.core.package_sandbox import safe_extract_archive
+
+        whl = self._write_zip(
+            tmp_path / "meta_only-1.0.0-py3-none-any.whl",
+            {f"{meta_dir}/METADATA": "Name: meta-only\n"},
+        )
+        dest = tmp_path / "extracted"
+        dest.mkdir()
+
+        root = safe_extract_archive(whl, dest, only_dirs=only_dirs)
+        assert root == dest
+
+    def test_binary_wheel_with_only_dist_info_dir_keeps_extraction_root(
+        self, tmp_path: Path
+    ):
+        """A wheel with a root binary extension (``.so``) beside a single
+        ``.dist-info/`` dir must also keep ``dest_dir`` under ``only_dirs=True``."""
+        from mcpscanner.core.package_sandbox import safe_extract_archive
+
+        whl = self._write_zip(
+            tmp_path / "bin_only-1.0.0-cp312-manylinux.whl",
+            {
+                "demo-1.0.0.dist-info/METADATA": "Name: bin-only\n",
+                "native_ext.so": "binary",
+            },
+        )
+        dest = tmp_path / "extracted"
+        dest.mkdir()
+
+        root = safe_extract_archive(whl, dest, only_dirs=True)
+        assert root == dest
+
+    def test_only_dirs_keeps_dest_when_root_has_source_file_alongside_subdir(
+        self, tmp_path: Path
+    ):
+        """A flat archive with a root-level source file alongside a single
+        subdirectory must keep ``dest_dir`` so the root module is not dropped."""
+        from mcpscanner.core.package_sandbox import (
+            count_source_files,
+            safe_extract_archive,
+        )
+
+        archive = self._write_zip(
+            tmp_path / "flat_pkg-1.0.0.zip",
+            {
+                "server.py": "print('root')\n",
+                "helpers/__init__.py": "x = 1\n",
+            },
+        )
+        dest = tmp_path / "extracted"
+        dest.mkdir()
+
+        root = safe_extract_archive(archive, dest, only_dirs=True)
+        assert root == dest
+        assert (
+            count_source_files(
+                root,
+                extensions=(".py",),
+                skip_dirs=("__pycache__", "node_modules"),
+            )
+            == 2
+        )
+
+    def test_docker_entrypoint_extract_package_keeps_single_module_wheel_root(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """Docker PyPI entrypoint uses the same ``only_dirs=True`` extraction
+        helper and must preserve the root for single-module wheels too."""
+        from mcpscanner.docker import entrypoint
+
+        whl = self._write_zip(
+            tmp_path / "demo_mcp-1.0.0-py3-none-any.whl",
+            {
+                "demo_mcp.py": "x = 1\n",
+                "demo_mcp-1.0.0.dist-info/METADATA": "Name: demo-mcp\n",
+            },
+        )
+        extract_dir = tmp_path / "container_extract"
+        monkeypatch.setattr(entrypoint, "EXTRACT_DIR", extract_dir)
+
+        root = entrypoint.extract_package(whl)
+        assert root == extract_dir
+        assert (root / "demo_mcp.py").is_file()
+
+
 class TestDockerImageTag:
     def test_npm_tag_override_does_not_affect_pypi(self, monkeypatch):
         from mcpscanner.core.docker_build import default_scanner_image_tag

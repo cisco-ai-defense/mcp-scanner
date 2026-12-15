@@ -37,7 +37,11 @@ from mcpscanner.core.analyzers.api_analyzer import ApiAnalyzer
 from mcpscanner.core.analyzers.base import BaseAnalyzer, SecurityFinding
 from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
 from mcpscanner.core.analyzers.yara_analyzer import YaraAnalyzer
-from mcpscanner.core.models import APIScanRequest, AnalyzerEnum, OutputFormat
+from mcpscanner.core.models import (
+    AnalyzerEnum,
+    OutputFormat,
+    ResourceScanRequest,
+)
 from mcpscanner.core.report_generator import ReportGenerator, results_to_json
 from mcpscanner.core.result import (
     ToolScanResult,
@@ -262,7 +266,7 @@ async def test_partial_resource_with_finding_counts_as_scanned():
 
     scanner.scan_remote_server_resources = scan_resources
     response = await scan_all_resources_endpoint(
-        APIScanRequest(
+        ResourceScanRequest(
             server_url="https://example.com/mcp", analyzers=[AnalyzerEnum.YARA]
         ),
         SimpleNamespace(headers={}),

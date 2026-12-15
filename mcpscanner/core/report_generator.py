@@ -57,6 +57,18 @@ def _mitigation_texts(data: Dict[str, Any]) -> List[str]:
     return texts
 
 
+def _threat_summaries(data: Dict[str, Any]) -> List[str]:
+    """Return every distinct finding summary, falling back to threat_summary."""
+    summaries = data.get("threat_summaries")
+    if isinstance(summaries, list):
+        non_empty = [
+            summary for summary in summaries if isinstance(summary, str) and summary
+        ]
+        if non_empty:
+            return non_empty
+    return [data.get("threat_summary", "N/A")]
+
+
 async def results_to_json(scan_results) -> List[Dict[str, Any]]:
     """Convert scan results to JSON format.
 
@@ -111,18 +123,11 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
             )
             if threat_type not in findings_by_analyzer[analyzer]["threat_names"]:
                 findings_by_analyzer[analyzer]["threat_names"].append(threat_type)
-            if finding.severity == "HIGH":
-                findings_by_analyzer[analyzer]["severity"] = "HIGH"
-            elif (
-                findings_by_analyzer[analyzer]["severity"] != "HIGH"
-                and finding.severity == "MEDIUM"
-            ):
-                findings_by_analyzer[analyzer]["severity"] = "MEDIUM"
-            elif (
-                findings_by_analyzer[analyzer]["severity"] in ["SAFE", "LOW"]
-                and finding.severity == "LOW"
-            ):
-                findings_by_analyzer[analyzer]["severity"] = "LOW"
+            # Roll up with the shared ordering so INFO findings are not reported
+            # as SAFE (the API response uses the same helper).
+            findings_by_analyzer[analyzer]["severity"] = get_highest_severity(
+                [findings_by_analyzer[analyzer]["severity"], finding.severity]
+            )
 
             # Collect MCP Taxonomy from all findings
             if "mcp_taxonomies" not in findings_by_analyzer[analyzer]:
@@ -219,6 +224,10 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
             result_dict["resource_uri"] = result.resource_uri
             result_dict["resource_name"] = result.resource_name
             result_dict["resource_mime_type"] = result.resource_mime_type
+            result_dict["is_template"] = getattr(result, "is_template", False)
+            result_dict["is_listing_failure"] = bool(
+                getattr(result, "is_listing_failure", False)
+            )
             result_dict["item_type"] = "resource"
 
         # Include server_source if available
@@ -571,7 +580,8 @@ class ReportGenerator:
 
             # Add resource-specific info
             if item_type == "resource" and "resource_uri" in result:
-                output.append(f"URI: {result['resource_uri']}")
+                label = "URI Template" if result.get("is_template") else "URI"
+                output.append(f"{label}: {result['resource_uri']}")
                 if "resource_mime_type" in result:
                     output.append(f"MIME Type: {result['resource_mime_type']}")
 
@@ -589,13 +599,13 @@ class ReportGenerator:
                 for analyzer, data in findings.items():
                     severity = data.get("severity", "SAFE")
                     threat_names = data.get("threat_names", [])
-                    threat_summary = data.get("threat_summary", "N/A")
                     total_findings = data.get("total_findings", 0)
                     mcp_taxonomy = data.get("mcp_taxonomy")
 
                     output.append(f"  • {analyzer}:")
                     output.append(f"    - Severity: {severity}")
-                    output.append(f"    - Threat Summary: {threat_summary}")
+                    for threat_summary in _threat_summaries(data):
+                        output.append(f"    - Threat Summary: {threat_summary}")
                     output.append(
                         f"    - Threat Names: {', '.join(threat_names) if threat_names else 'None'}"
                     )
@@ -996,10 +1006,10 @@ class ReportGenerator:
                 ]
                 severity_text = get_highest_severity(severities)
                 severity_emoji = severity_emojis.get(severity_text, "🟣")
-                overall_severity = f"{severity_emoji} {severity_text}"[:8]
+                overall_severity = f"{severity_emoji} {severity_text}"[:10]
             else:
                 severity_emoji = severity_emojis.get(status, "🟣")
-                overall_severity = f"{severity_emoji} {status}"[:8]
+                overall_severity = f"{severity_emoji} {status}"[:10]
 
             if self.is_vuln_pkg_scan:
                 pkg_name = result.get("package_name", result.get("tool_name", "Unknown"))[:23]
@@ -1014,14 +1024,14 @@ class ReportGenerator:
                 file_name = result.get("tool_name", "Unknown")[:28]
                 row = f"{scan_target_source:<30} {file_name:<30} {status:<10} {vt_severity:<15} {overall_severity:<10}"
             elif has_config_results:
-                api_severity = get_analyzer_status("api_analyzer")[:6]
-                yara_severity = get_analyzer_status("yara_analyzer")[:6]
-                llm_severity = get_analyzer_status("llm_analyzer")[:6]
+                api_severity = get_analyzer_status("api_analyzer")[:7]
+                yara_severity = get_analyzer_status("yara_analyzer")[:7]
+                llm_severity = get_analyzer_status("llm_analyzer")[:7]
                 row = f"{scan_target_source:<20} {target_server:<20} {tool_name:<18} {status:<10} {api_severity:<8} {yara_severity:<8} {llm_severity:<8} {overall_severity:<10}"
             else:
-                api_severity = get_analyzer_status("api_analyzer")[:6]
-                yara_severity = get_analyzer_status("yara_analyzer")[:6]
-                llm_severity = get_analyzer_status("llm_analyzer")[:6]
+                api_severity = get_analyzer_status("api_analyzer")[:7]
+                yara_severity = get_analyzer_status("yara_analyzer")[:7]
+                llm_severity = get_analyzer_status("llm_analyzer")[:7]
                 row = f"{scan_target_source:<30} {tool_name:<20} {status:<10} {api_severity:<8} {yara_severity:<8} {llm_severity:<8} {overall_severity:<10}"
             output.append(row)
             item_name = result.get(
@@ -1057,6 +1067,7 @@ class ReportGenerator:
                 "UNKNOWN": 0,
                 "MEDIUM": 0,
                 "LOW": 0,
+                "INFO": 0,
                 "SAFE": 0,
             },
             "analyzer_stats": {

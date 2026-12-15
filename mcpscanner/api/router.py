@@ -29,6 +29,7 @@ from ..core.models import (
     AllToolsScanResponse,
     AnalyzerEnum,
     APIScanRequest,
+    ResourceScanRequest,
     FormattedToolScanResponse,
     OutputFormat,
     SeverityFilter,
@@ -49,6 +50,7 @@ from ..core.result import (
     joined_taxonomy_values,
 )
 from ..core.scanner import Scanner, ScannerFactory
+from ..config.constants import MCPScannerConstants
 from ..utils.logging_config import get_logger
 from ..core.auth import AuthType
 
@@ -475,6 +477,8 @@ async def scan_tool_endpoint(
         logger.debug(f"Tool scan completed successfully for {request.tool_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in tool scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -570,6 +574,8 @@ async def scan_all_tools_endpoint(
 
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in full server scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -651,6 +657,8 @@ async def scan_prompt_endpoint(
         logger.debug(f"Prompt scan completed successfully for {request.prompt_name}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -743,6 +751,8 @@ async def scan_all_prompts_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in prompt scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -795,8 +805,13 @@ async def scan_resource_endpoint(
             elif request.auth.custom_headers:
                 auth = Auth.custom(request.auth.custom_headers)
 
-        # Use allowed MIME types from request or default
-        allowed_mime_types = request.allowed_mime_types or ["text/plain", "text/html"]
+        # None uses the default. An empty list stays empty.
+        if request.allowed_mime_types is None:
+            allowed_mime_types = list(
+                MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES
+            )
+        else:
+            allowed_mime_types = list(request.allowed_mime_types)
 
         result = await scanner.scan_remote_server_resource(
             server_url=request.server_url,
@@ -811,6 +826,7 @@ async def scan_resource_endpoint(
 
         # Convert result to API format using helper function
         grouped_findings = _group_findings_for_api(result, scanner)
+        _attach_infrastructure_findings(grouped_findings, result)
 
         response = {
             "server_url": request.server_url,
@@ -818,9 +834,12 @@ async def scan_resource_endpoint(
             "resource_name": result.resource_name,
             "resource_mime_type": result.resource_mime_type,
             "status": result.status,
-            "is_safe": result.is_safe,
+            "is_listing_failure": bool(
+                getattr(result, "is_listing_failure", False)
+            ),
+            "is_safe": _resource_response_safety(result),
             "findings": grouped_findings,
-            "analyzer_errors": result.analyzer_errors,
+            "analyzer_errors": _resource_response_errors(result),
         }
         meta_audit = _build_meta_analysis_audit(result)
         if meta_audit is not None:
@@ -829,6 +848,8 @@ async def scan_resource_endpoint(
         logger.debug(f"Resource scan completed successfully for {request.resource_uri}")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -848,13 +869,90 @@ async def scan_resource_endpoint(
         )
 
 
+def _infrastructure_diagnostics(result: Any) -> List[Dict[str, str]]:
+    """Copy infrastructure findings into analyzer_errors.
+
+    Threat findings stay in the grouped findings. The diagnostic is still
+    attached when both are present. Exception text is not included; the
+    finding summary already keeps only the error type.
+    """
+    findings = list(getattr(result, "findings", None) or [])
+    diagnostics: List[Dict[str, str]] = []
+    for finding in findings:
+        if getattr(finding, "threat_category", None) != "ANALYZER INFRASTRUCTURE":
+            continue
+        details = dict(getattr(finding, "details", None) or {})
+        entry = {
+            "analyzer": str(getattr(finding, "analyzer", None) or "MCP"),
+            "error_type": str(details.get("error_type") or ""),
+            "detail": str(getattr(finding, "summary", None) or ""),
+        }
+        code = details.get("error_code")
+        if code:
+            entry["error_code"] = str(code)
+        diagnostics.append(entry)
+    return diagnostics
+
+
+def _resource_response_safety(result: Any) -> Optional[bool]:
+    """Count a failed template listing as incomplete coverage.
+
+    A resource or template that merely uses the listing URI keeps its own
+    safety value, including a size-cap body.
+    """
+    if Scanner.is_template_listing_failure(result):
+        return None
+    return result.is_safe
+
+
+def _infrastructure_only(result: Any) -> bool:
+    findings = list(getattr(result, "findings", None) or [])
+    return bool(findings) and all(
+        getattr(finding, "threat_category", None) == "ANALYZER INFRASTRUCTURE"
+        for finding in findings
+    )
+
+
+def _resource_response_errors(result: Any) -> List[Dict[str, str]]:
+    """Keep a listing or mixed failure on analyzer_errors.
+
+    A size-cap body carries that diagnostic on findings instead, so the
+    response does not repeat it.
+    """
+    errors = [dict(item) for item in (result.analyzer_errors or [])]
+    if Scanner.is_template_listing_failure(result) or not _infrastructure_only(
+        result
+    ):
+        errors.extend(_infrastructure_diagnostics(result))
+    return errors
+
+
+def _attach_infrastructure_findings(
+    grouped: Dict[str, Any], result: Any
+) -> None:
+    """Show a size-cap diagnostic inside grouped findings."""
+    if Scanner.is_template_listing_failure(result) or not _infrastructure_only(
+        result
+    ):
+        return
+    diagnostics = _infrastructure_diagnostics(result)
+    if not diagnostics:
+        return
+    grouped["mcp_analyzer"] = {
+        "severity": "UNKNOWN",
+        "total_findings": len(diagnostics),
+        "status": "error",
+        "errors": diagnostics,
+    }
+
+
 @router.post(
     "/scan-all-resources",
     response_model=dict,
     tags=["Scanning"],
 )
 async def scan_all_resources_endpoint(
-    request: APIScanRequest,
+    request: ResourceScanRequest,
     http_request: Request,
     scanner_factory: ScannerFactory = Depends(get_scanner),
 ):
@@ -881,8 +979,14 @@ async def scan_all_resources_endpoint(
             elif request.auth.custom_headers:
                 auth = Auth.custom(request.auth.custom_headers)
 
-        # Default allowed MIME types
-        allowed_mime_types = ["text/plain", "text/html"]
+        # Caller list wins. None means the server default, which includes
+        # application/json. An empty list stays empty.
+        if request.allowed_mime_types is None:
+            allowed_mime_types = list(
+                MCPScannerConstants.DEFAULT_RESOURCE_MIME_TYPES
+            )
+        else:
+            allowed_mime_types = list(request.allowed_mime_types)
 
         results = await scanner.scan_remote_server_resources(
             server_url=request.server_url,
@@ -900,15 +1004,20 @@ async def scan_all_resources_endpoint(
             if result.status in {"completed", "partial", "failed"}:
                 # Use helper function to group findings
                 grouped_findings = _group_findings_for_api(result, scanner)
+                _attach_infrastructure_findings(grouped_findings, result)
 
                 resource_entry = {
                     "resource_uri": result.resource_uri,
                     "resource_name": result.resource_name,
                     "resource_mime_type": result.resource_mime_type,
+                    "is_template": getattr(result, "is_template", False),
+                    "is_listing_failure": bool(
+                        getattr(result, "is_listing_failure", False)
+                    ),
                     "status": result.status,
-                    "is_safe": result.is_safe,
+                    "is_safe": _resource_response_safety(result),
                     "findings": grouped_findings,
-                    "analyzer_errors": result.analyzer_errors,
+                    "analyzer_errors": _resource_response_errors(result),
                 }
                 meta_audit = _build_meta_analysis_audit(result)
                 if meta_audit is not None:
@@ -921,14 +1030,19 @@ async def scan_all_resources_endpoint(
                         "resource_uri": result.resource_uri,
                         "resource_name": result.resource_name,
                         "resource_mime_type": result.resource_mime_type,
+                        "is_template": getattr(result, "is_template", False),
+                        "is_listing_failure": bool(
+                            getattr(result, "is_listing_failure", False)
+                        ),
                         "status": result.status,
-                        "is_safe": None,
+                        "is_safe": _resource_response_safety(result),
                         "findings": {},
-                        "analyzer_errors": result.analyzer_errors,
+                        "analyzer_errors": _resource_response_errors(result),
                     }
                 )
 
         completed = [r for r in results if r.status in {"completed", "partial"}]
+        public_safety = [_resource_response_safety(r) for r in results]
         response = {
             "server_url": request.server_url,
             "total_resources": len(results),
@@ -936,9 +1050,9 @@ async def scan_all_resources_endpoint(
             "skipped_resources": sum(1 for r in results if r.status == "skipped"),
             "failed_resources": sum(1 for r in results if r.status == "failed"),
             "partial_resources": sum(1 for r in results if r.status == "partial"),
-            "safe_resources": sum(1 for r in results if r.is_safe is True),
-            "unsafe_resources": sum(1 for r in results if r.is_safe is False),
-            "incomplete_resources": sum(1 for r in results if r.is_safe is None),
+            "safe_resources": sum(1 for safe in public_safety if safe is True),
+            "unsafe_resources": sum(1 for safe in public_safety if safe is False),
+            "incomplete_resources": sum(1 for safe in public_safety if safe is None),
             "allowed_mime_types": allowed_mime_types,
             "resources": resource_results,
         }
@@ -948,6 +1062,8 @@ async def scan_all_resources_endpoint(
         )
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in resource scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -991,8 +1107,14 @@ async def scan_instructions_endpoint(
         if request.auth:
             if request.auth.auth_type == AuthType.BEARER:
                 auth = Auth.bearer(request.auth.bearer_token)
-            if request.auth.auth_type == AuthType.APIKEY:
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.auth_type == AuthType.APIKEY:
                 auth = Auth.apikey(request.auth.api_key, request.auth.api_key_header)
+                if request.auth.custom_headers:
+                    auth.custom_headers = request.auth.custom_headers
+            elif request.auth.custom_headers:
+                auth = Auth.custom(request.auth.custom_headers)
 
         result = await scanner.scan_remote_server_instructions(
             server_url=request.server_url,
@@ -1023,6 +1145,8 @@ async def scan_instructions_endpoint(
         logger.debug(f"Instructions scan completed successfully")
         return response
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"ValueError in instructions scan: {str(e)}")
         raise HTTPException(status_code=404, detail=str(e))

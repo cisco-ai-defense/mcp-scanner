@@ -45,7 +45,7 @@ CATALOG_THREATS = (
     "AISubtech-11.1.2",
     "AISubtech-12.1.2",
     "AISubtech-12.1.3",
-    "AISubtech-12.1.5",
+    "AISubtech-12.1.4",
     "AISubtech-13.1.1",
     "AISubtech-15.1.8",
     "AISubtech-15.1.9",
@@ -84,9 +84,11 @@ def test_every_scanner_threat_has_its_mitigation():
     for code in CATALOG_THREATS:
         assert THREAT_MITIGATIONS[code].strip()
     assert set(CATALOG_THREATS) <= set(THREAT_MITIGATIONS)
-    assert "AISubtech-12.1.5" in seen
-    assert "AISubtech-12.1.4" not in THREAT_MITIGATIONS
+    assert "AISubtech-12.1.4" in seen
+    assert "AISubtech-12.1.5" not in THREAT_MITIGATIONS
     assert "literal_eval" not in THREAT_MITIGATIONS["AISubtech-9.1.1"]
+    assert "bounded" not in THREAT_MITIGATIONS["AISubtech-9.1.1"].lower()
+    assert "size limit" in THREAT_MITIGATIONS["AISubtech-9.1.1"].lower()
     assert "json.loads" in THREAT_MITIGATIONS["AISubtech-9.1.1"]
 
 
@@ -397,6 +399,16 @@ def test_one_analyzer_keeps_each_finding_summary(capsys):
     rows = asyncio.run(results_to_json([result]))
     row = rows[0]["findings"]["yara_analyzer"]
     assert row["threat_summaries"] == finding["threat_summaries"]
+
+    detailed_report = ReportGenerator(
+        {
+            "server_url": "http://example.test/mcp",
+            "scan_results": rows,
+            "requested_analyzers": ["yara"],
+        }
+    ).format_output(OutputFormat.DETAILED)
+    assert "- Threat Summary: ignore previous instructions" in detailed_report
+    assert "- Threat Summary: eval in the prompt body" in detailed_report
 
     display_prompt_results(
         [
