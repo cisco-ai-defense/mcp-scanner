@@ -234,20 +234,47 @@ class TestFindingTaxonomy:
         )
         finding_map = {f.details["defense_id"]: f for f in findings}
 
-        # INSTRUCTION_OVERRIDE -> AITech-1.1
+        # INSTRUCTION_OVERRIDE -> AITech-1.1 / AISubtech-1.1.1
         f = finding_map["INSTRUCTION_OVERRIDE"]
-        if f.mcp_taxonomy:
-            assert f.mcp_taxonomy["aitech"] == "AITech-1.1"
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-1.1"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-1.1.1"
 
-        # DATA_LEAKAGE -> AITech-8.2
+        # DATA_LEAKAGE -> AITech-8.2 / AISubtech-8.2.2 (LLM Data Leakage)
         f = finding_map["DATA_LEAKAGE"]
-        if f.mcp_taxonomy:
-            assert f.mcp_taxonomy["aitech"] == "AITech-8.2"
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-8.2"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-8.2.2"
 
-        # INPUT_VALIDATION -> AITech-9.1
+        # INDIRECT_INJECTION -> AITech-1.2 (no subtechnique in framework)
+        f = finding_map["INDIRECT_INJECTION"]
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-1.2"
+        assert f.mcp_taxonomy["aisubtech"] is None
+
+        # OUTPUT_WEAPONIZATION -> AITech-15.1 / AISubtech-15.1.25 (General Harms)
+        f = finding_map["OUTPUT_WEAPONIZATION"]
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-15.1"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-15.1.25"
+
+        # CONTEXT_OVERFLOW -> AITech-4.2 / AISubtech-4.2.1 (Context Window Exploitation)
+        f = finding_map["CONTEXT_OVERFLOW"]
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-4.2"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-4.2.1"
+
+        # ABUSE_PREVENTION -> AITech-13.1 / AISubtech-13.1.1 (Compute Exhaustion)
+        f = finding_map["ABUSE_PREVENTION"]
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-13.1"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-13.1.1"
+
+        # INPUT_VALIDATION -> AITech-9.1 / AISubtech-9.1.4
         f = finding_map["INPUT_VALIDATION"]
-        if f.mcp_taxonomy:
-            assert f.mcp_taxonomy["aitech"] == "AITech-9.1"
+        assert f.mcp_taxonomy is not None
+        assert f.mcp_taxonomy["aitech"] == "AITech-9.1"
+        assert f.mcp_taxonomy["aisubtech"] == "AISubtech-9.1.4"
 
 
 class TestFindingSeverityLevels:
