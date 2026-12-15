@@ -10,7 +10,7 @@ The MCP Scanner SDK provides explicit authentication control through the `Auth` 
 - **`auth=Auth(...)` explicitly passed**: Uses the provided authentication configuration
 
 ```python
-from mcpscanner import Config, Scanner, Auth, AuthType
+from mcpscanner import AnalyzerEnum, Auth, AuthType, Config, Scanner
 
 # Create scanner with config (config OAuth settings are ignored unless explicitly used)
 config = Config(
@@ -23,9 +23,7 @@ scanner = Scanner(config)
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     # No auth parameter = no authentication, even if config has OAuth
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 
 # 2. Connect WITH explicit OAuth authentication
@@ -38,9 +36,7 @@ auth = Auth.oauth(
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     auth=auth,  # Explicit auth parameter required
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 
 # 3. Explicitly disable authentication
@@ -48,9 +44,7 @@ no_auth = Auth(enabled=False)
 results = await scanner.scan_remote_server_tools(
     "http://localhost:8001/mcp",
     auth=no_auth,  # Explicitly disabled
-    api_scan=True,
-    yara_scan=True,
-    llm_scan=True
+    analyzers=[AnalyzerEnum.API, AnalyzerEnum.YARA, AnalyzerEnum.LLM],
 )
 ```
 

@@ -429,6 +429,17 @@ class TestYaraSeesMultilineParameterText:
         assert "PROMPT INJECTION" in _categories(result)
 
     @pytest.mark.asyncio
+    async def test_schema_past_pydantic_serialization_depth_is_scanned(self):
+        node: Dict[str, Any] = _param(MULTILINE)
+        for _ in range(200):
+            node = {"type": "object", "properties": {"p": node}}
+        tool = Tool(name="t", description="Read a file.", inputSchema=node)
+        result = await Scanner(Config(api_key="test_api_key"))._analyze_tool(
+            tool, [AnalyzerEnum.YARA]
+        )
+        assert "PROMPT INJECTION" in _categories(result)
+
+    @pytest.mark.asyncio
     async def test_truncated_walk_is_reported_as_incomplete(self, monkeypatch):
         monkeypatch.setattr(schema_text_module, "MAX_NODES", 5)
         props = {f"p{i}": _param("Path.") for i in range(20)}
