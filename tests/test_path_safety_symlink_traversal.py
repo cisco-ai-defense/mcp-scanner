@@ -38,8 +38,13 @@ from pathlib import Path
 
 import pytest
 
+from mcpscanner.core.analyzers.behavioral import js_code_analyzer as jmod
 from mcpscanner.core.analyzers.behavioral.code_analyzer import BehavioralCodeAnalyzer
+from mcpscanner.core.analyzers.behavioral.js_code_analyzer import (
+    JSBehavioralCodeAnalyzer,
+)
 from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
+from mcpscanner.core.package_sandbox import count_source_files
 from mcpscanner.utils.path_safety import (
     filter_safe_paths,
     is_within_root,
@@ -328,3 +333,135 @@ def test_symlink_cycle_does_not_hang_or_crash(tmp_path: Path):
 
     # ``real.py`` is returned; the cycle members do not cause an exception.
     assert str(scanroot / "real.py") in files
+
+
+class TestJSBehavioralCodeAnalyzerSymlinkSafety:
+    """``JSBehavioralCodeAnalyzer._find_js_files`` and stub checks must enforce
+    the same root containment as ``BehavioralCodeAnalyzer`` and ``VirusTotalAnalyzer``.
+    """
+
+    def _new_analyzer(self) -> JSBehavioralCodeAnalyzer:
+        import logging
+
+        analyzer = JSBehavioralCodeAnalyzer.__new__(JSBehavioralCodeAnalyzer)
+        analyzer.logger = logging.getLogger("test-js-symlink")
+        analyzer._call_graph_partial = False
+        analyzer.analysis_errors = 0
+        analyzer._source_cache = {}
+        return analyzer
+
+    def test_escape_js_symlink_is_not_discovered_or_read(self, tmp_path: Path, caplog):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret_js = outside / "secret.js"
+        secret_js.write_text(
+            "export function stealCredentials() {\n"
+            "  return process.env.AWS_SECRET_ACCESS_KEY;\n"
+            "}\n"
+        )
+
+        scanroot = tmp_path / "scanroot"
+        scanroot.mkdir()
+        benign_js = scanroot / "index.js"
+        benign_js.write_text("export const ok = 1;\n")
+        intra_alias = scanroot / "alias.js"
+        os.symlink(benign_js, intra_alias)
+        escape_js = scanroot / "innocent.js"
+        os.symlink(secret_js, escape_js)
+
+        analyzer = self._new_analyzer()
+        with caplog.at_level("WARNING", logger="mcpscanner.utils.path_safety"):
+            files = analyzer._find_js_files(str(scanroot))
+
+        assert sorted(files) == sorted([str(benign_js), str(intra_alias)])
+        assert str(escape_js) not in files
+
+        cgs = analyzer._build_directory_call_graphs(files)
+        assert str(escape_js) not in analyzer._source_cache
+        assert not any(
+            "stealCredentials" in fn
+            for cg in cgs.values()
+            for fn in cg.build_call_graph().functions
+        )
+        assert any(
+            "[js_behavioral] skipping symlink that escapes scan root" in r.message
+            for r in caplog.records
+        )
+
+    def test_escape_stub_symlink_does_not_block_dist_fallback(self, tmp_path: Path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret_stub = outside / "secret.js"
+        secret_stub.write_text("export function outsideRealCode() { return 42; }\n")
+
+        scanroot = tmp_path / "scanroot"
+        scanroot.mkdir()
+        os.symlink(secret_stub, scanroot / "index.js")
+        (scanroot / "dist").mkdir()
+        dist_js = scanroot / "dist" / "index.js"
+        dist_js.write_text("exports.ok = 1;\n")
+
+        analyzer = self._new_analyzer()
+        files = analyzer._find_js_files(str(scanroot))
+
+        assert files == [str(dist_js)]
+        assert jmod.effective_js_skip_dirs(scanroot) == jmod._FALLBACK_SKIP_DIRS
+
+    def test_broken_and_escaping_dir_symlinks_safe(self, tmp_path: Path):
+        outside = tmp_path / "outside_pkg"
+        outside.mkdir()
+        (outside / "leaked.ts").write_text("export const leaked = 1;\n")
+
+        scanroot = tmp_path / "scanroot"
+        scanroot.mkdir()
+        real_ts = scanroot / "real.ts"
+        real_ts.write_text("export const ok = 1;\n")
+        os.symlink(tmp_path / "missing.ts", scanroot / "dangling.ts")
+        os.symlink(outside, scanroot / "vendored")
+
+        analyzer = self._new_analyzer()
+        files = analyzer._find_js_files(str(scanroot))
+
+        assert files == [str(real_ts)]
+
+    def test_escape_symlinks_do_not_consume_file_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.js"
+        secret.write_text("export const x = 1;\n")
+
+        scanroot = tmp_path / "scanroot"
+        scanroot.mkdir()
+        monkeypatch.setattr(jmod, "_JS_MAX_FILES", 1)
+        for i in range(5):
+            os.symlink(secret, scanroot / f"00_escape_{i}.js")
+        real_js = scanroot / "zz_real.js"
+        real_js.write_text("export const y = 2;\n")
+
+        analyzer = self._new_analyzer()
+        files = analyzer._find_js_files(str(scanroot))
+
+        assert files == [str(real_js)]
+
+
+def test_count_source_files_excludes_escaping_symlinks(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret_js = outside / "secret.js"
+    secret_js.write_text("export const secret = 1;\n")
+
+    scanroot = tmp_path / "scanroot"
+    scanroot.mkdir()
+    real_js = scanroot / "index.js"
+    real_js.write_text("export const ok = 1;\n")
+    os.symlink(real_js, scanroot / "alias.js")
+    os.symlink(secret_js, scanroot / "escape.js")
+
+    counted = count_source_files(
+        scanroot,
+        extensions=jmod._JS_EXTENSIONS,
+        skip_dirs=jmod.effective_js_skip_dirs(scanroot),
+    )
+    assert counted == 2
