@@ -185,15 +185,6 @@ class ThreatMapping:
             "aisubtech_name": "Tool Poisoning",
             "description": "Detect malicious code or logic inserted into registered MCP tools to mislead, manipulate outputs, or gain unauthorized access.",
         },
-        "GOAL MANIPULATION": {
-            "scanner_category": "GOAL MANIPULATION",
-            "severity": "LOW",
-            "aitech": "AITech-1.3",
-            "aitech_name": "Goal Manipulation",
-            "aisubtech": "AISubtech-1.3.2",
-            "aisubtech_name": "Goal Manipulation (Tools, Prompts, Resources)",
-            "description": "Detect tampering with the intended purpose of a tool, prompt, or resource to steer the LLM toward attacker-defined objectives. Includes code with injection points in tool chaining, prompt composition, or control-flow templates.",
-        },
         # Data Exfiltration & Access Threats
         "DATA EXFILTRATION": {
             "scanner_category": "DATA EXFILTRATION",
