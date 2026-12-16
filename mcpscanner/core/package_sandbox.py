@@ -63,6 +63,7 @@ from urllib.parse import ParseResult, urlparse
 import httpx
 
 from ..config.constants import MCPScannerConstants
+from ..utils.path_safety import is_within_root, safe_resolve_root
 
 # PEP 508 normalized project name (case-insensitive).
 _PYPI_PACKAGE_NAME_RE = re.compile(
@@ -933,24 +934,59 @@ _PSEUDO_TAR_ENTRIES = frozenset(
 )
 
 
+# Python packaging metadata directory suffixes (PEP 376 / PEP 427 / setuptools).
+# These directories contain distribution metadata (METADATA, WHEEL, RECORD,
+# PKG-INFO) rather than package source trees, so :func:`_resolve_single_root`
+# must never narrow the scan root into them.
+_METADATA_DIR_SUFFIXES = (".dist-info", ".egg-info")
+
+# Python module extensions that must stay visible at the extraction root when
+# ``only_dirs=True`` is enabled (e.g. single-module PEP 427 wheels or flat
+# archives where ``<module>.py`` sits beside a single directory).
+_PYTHON_SOURCE_EXTENSIONS = frozenset({".py", ".pyw"})
+
+
+def _is_metadata_dir(path: Path) -> bool:
+    return path.name.lower().endswith(_METADATA_DIR_SUFFIXES)
+
+
+def _has_root_python_files(dest_dir: Path) -> bool:
+    return any(
+        p.is_file()
+        and not p.name.startswith(".")
+        and p.name not in _PSEUDO_TAR_ENTRIES
+        and p.suffix.lower() in _PYTHON_SOURCE_EXTENSIONS
+        for p in dest_dir.iterdir()
+    )
+
+
 def _resolve_single_root(dest_dir: Path, *, only_dirs: bool = False) -> Path:
     """If the archive extracted to a single subdirectory (common for npm
     tarballs which always have a ``package/`` root, and for PyPI sdists
     which have ``<name>-<version>/``), return that subdirectory so callers
     don't need to glob. Otherwise return ``dest_dir`` as-is.
 
+    Packaging metadata directories (``*.dist-info``, ``*.egg-info``) are
+    never selected as the sole root, and when ``only_dirs=True`` any
+    top-level Python source file (e.g. a PEP 427 single-module wheel's
+    ``<module>.py`` or a flat archive's ``setup.py``) keeps ``dest_dir``
+    as the scan root so root-level modules are never skipped.
+
     Args:
         dest_dir: The extraction destination.
         only_dirs: When True, only directories are counted toward the
-            "is there exactly one root child?" decision; root-level
-            sibling files (``README``, ``LICENSE``) are ignored. The
-            PyPI Docker entrypoint enables this to preserve its
-            historical "select the single ``<name>-<version>/`` subdir
-            even if pip dropped sibling files alongside it" behaviour.
+            "is there exactly one root child?" decision; non-Python
+            root-level sibling files (``README``, ``LICENSE``) are
+            ignored, while root-level Python files preserve ``dest_dir``.
+            The PyPI Docker entrypoint and local scanner enable this to
+            preserve selecting the single ``<name>-<version>/`` subdir
+            even if sibling doc/config files land alongside it.
             Default False keeps the npm path strict — npm tarballs
             should never have sibling files at root.
     """
     if only_dirs:
+        if _has_root_python_files(dest_dir):
+            return dest_dir
         children = [
             p
             for p in dest_dir.iterdir()
@@ -958,7 +994,7 @@ def _resolve_single_root(dest_dir: Path, *, only_dirs: bool = False) -> Path:
             and not p.name.startswith(".")
             and p.name not in _PSEUDO_TAR_ENTRIES
         ]
-        if len(children) == 1:
+        if len(children) == 1 and not _is_metadata_dir(children[0]):
             return children[0]
         return dest_dir
 
@@ -967,7 +1003,11 @@ def _resolve_single_root(dest_dir: Path, *, only_dirs: bool = False) -> Path:
         for p in dest_dir.iterdir()
         if not p.name.startswith(".") and p.name not in _PSEUDO_TAR_ENTRIES
     ]
-    if len(children) == 1 and children[0].is_dir():
+    if (
+        len(children) == 1
+        and children[0].is_dir()
+        and not _is_metadata_dir(children[0])
+    ):
         return children[0]
     return dest_dir
 
@@ -996,9 +1036,14 @@ def count_source_files(
     """
     ext_lower = {e.lower() for e in extensions}
     skip_set = {d for d in skip_dirs}
+    resolved_root = safe_resolve_root(source_root)
     count = 0
     for path in source_root.rglob("*"):
-        if not path.is_file():
+        try:
+            is_regular = path.is_file()
+        except OSError:
+            continue
+        if not is_regular:
             continue
         if path.suffix.lower() not in ext_lower:
             continue
@@ -1014,6 +1059,8 @@ def count_source_files(
         if any(part in skip_set for part in rel_parts):
             continue
         if skip_hidden and any(part.startswith(".") for part in rel_parts):
+            continue
+        if not is_within_root(path, resolved_root):
             continue
         count += 1
     return count

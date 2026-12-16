@@ -157,6 +157,7 @@ async def test_vulnerable_package_keeps_output_flag(tmp_path, argv_template):
     analyzer = MagicMock()
     analyzer.analyze_path.return_value = []
     analyzer.last_scan_summary = None
+    analyzer.last_skip_reason = None
     with patch(
         "mcpscanner.core.analyzers.vulnerable_package_analyzer.VulnerablePackageAnalyzer",
         return_value=analyzer,
