@@ -7,7 +7,7 @@ required-version = ">=0.8.17"
 
 [project]
 name = "cisco-ai-mcp-scanner"
-version = "4.8.8"
+version = "4.8.9"
 description = "A tool to scan MCP servers and tools for security findings"
 authors = [
     {name = "Cisco"},

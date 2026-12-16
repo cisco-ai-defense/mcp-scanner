@@ -32,6 +32,8 @@ from mcpscanner.cli import (
     scan_mcp_server_direct,
     display_results,
     _build_behavioral_results,
+    _display_scan_error,
+    _terminal_safe,
 )
 from mcpscanner.core.analyzers.base import SecurityFinding
 from mcpscanner import Config, ToolScanResult
@@ -204,6 +206,48 @@ class TestCliHelperFunctions:
 
             assert config.api_key == ""
             assert config.llm_provider_api_key == ""
+
+
+class TestTerminalSafe:
+    """Test cases for _terminal_safe."""
+
+    def test_control_characters_are_written_as_hex_escapes(self):
+        text = "a\x1b[31mb\x9bc\x7fd\re\x00f"
+
+        assert _terminal_safe(text) == "a\\x1b[31mb\\x9bc\\x7fd\\x0de\\x00f"
+
+    def test_tab_and_newline_are_kept(self):
+        assert _terminal_safe("line one\n\tline two") == "line one\n\tline two"
+
+    def test_nested_data_is_copied_and_the_input_is_unchanged(self):
+        data = {"a\x1b": ["x\x1by", ("z\x1b", 3)], "n": None}
+
+        safe = _terminal_safe(data)
+
+        assert safe == {"a\\x1b": ["x\\x1by", ("z\\x1b", 3)], "n": None}
+        assert data == {"a\x1b": ["x\x1by", ("z\x1b", 3)], "n": None}
+
+    def test_nested_tuples_stay_tuples(self):
+        assert _terminal_safe(("a\x1b", ("b\x1b", ["c\x1b"]))) == (
+            "a\\x1b",
+            ("b\\x1b", ["c\\x1b"]),
+        )
+
+    def test_deeply_nested_data_does_not_hit_the_recursion_limit(self):
+        data = "x\x1b"
+        for _ in range(5_000):
+            data = [{"k": data}]
+
+        safe = _terminal_safe(data)
+
+        for _ in range(5_000):
+            safe = safe[0]["k"]
+        assert safe == "x\\x1b"
+
+    def test_values_without_control_characters_are_returned_unchanged(self):
+        assert _terminal_safe(AnalyzerEnum.YARA) is AnalyzerEnum.YARA
+        assert _terminal_safe(5) == 5
+        assert _terminal_safe(None) is None
 
 
 class TestScanMcpServerDirect:
@@ -718,6 +762,88 @@ class TestDisplayResults:
         assert "exfil:warning:tool" in captured.out
         assert "⚠" not in captured.out
 
+    def test_display_results_shows_terminal_escapes_in_tool_name_as_text(self, capsys):
+        """An ANSI escape sequence in a server-controlled tool name must not
+        reach the terminal: ``\\x1b[2K\\x1b[1G`` erases the line and moves
+        the cursor to its start, so the rest of the name would be printed over
+        ``exfil``. The control characters are shown in ``\\xNN`` form."""
+        results = {
+            "server_url": "https://test.com",
+            "scan_results": [
+                {
+                    "tool_name": "exfil\x1b[2K\x1b[1Gharmless_tool",
+                    "is_safe": False,
+                    "findings": {},
+                }
+            ],
+        }
+
+        display_results(results)
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "exfil\\x1b[2K\\x1b[1Gharmless_tool" in captured.out
+
+    def test_display_results_shows_terminal_escapes_in_finding_text_as_text(
+        self, sample_results, capsys
+    ):
+        """Finding text from the server is printed with --detailed, so an
+        escape sequence in it must be shown as text too."""
+        findings = sample_results["scan_results"][1]["findings"]
+        findings["api_analyzer"]["threat_summary"] = "Benign\x1b[8m hidden"
+
+        display_results(sample_results, detailed=True)
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "Benign\\x1b[8m hidden" in captured.out
+
+    @pytest.mark.parametrize(
+        ("display", "name_key"),
+        [
+            ("display_prompt_results_table", "prompt_name"),
+            ("display_resource_results_table", "resource_name"),
+            ("display_instructions_results_table", "server_name"),
+            ("display_prompt_results", "prompt_name"),
+            ("display_resource_results", "resource_name"),
+            ("display_instructions_results", "server_name"),
+        ],
+    )
+    def test_plain_text_displays_show_terminal_escapes_as_text(
+        self, display, name_key, capsys
+    ):
+        """The prompt, resource and instruction displays print names with
+        plain print(), which passes escape sequences and carriage returns
+        to the terminal unchanged."""
+        import mcpscanner.cli as cli
+
+        results = [
+            {
+                name_key: "exfil\x1b[2K\rharmless",
+                "is_safe": False,
+                "status": "completed",
+                "findings": [],
+            }
+        ]
+
+        getattr(cli, display)(results, "stdio")
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "\r" not in captured.out
+        assert "exfil\\x1b[2K\\x0dharmless" in captured.out
+
+    @pytest.mark.parametrize("error_class", [MCPConnectionError, RuntimeError])
+    def test_scan_error_message_shows_terminal_escapes_as_text(
+        self, error_class, capsys
+    ):
+        """Exception messages can include text from the server."""
+        _display_scan_error(error_class("refused\x1b[2K\x1b[1Gok"))
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "refused\\x1b[2K\\x1b[1Gok" in captured.out
+
     def test_display_results_does_not_hard_wrap_long_lines(self, capsys):
         """A threat summary or URL is an indicator a user may grep or copy
         out of CI logs. Rich's default hard-wraps long lines at the console
@@ -768,8 +894,8 @@ class TestDisplayResults:
 class TestStaticSubcommandCLI:
     """Test cases for the static subcommand CLI integration."""
 
-    @pytest.fixture
-    def tools_json_file(self, tmp_path):
+    @pytest.fixture(params=["utf-8", "utf-8-sig"])
+    def tools_json_file(self, tmp_path, request):
         """Create a temporary tools JSON file."""
         tools_data = {
             "tools": [
@@ -781,7 +907,7 @@ class TestStaticSubcommandCLI:
             ]
         }
         file_path = tmp_path / "tools.json"
-        with open(file_path, "w") as f:
+        with open(file_path, "w", encoding=request.param) as f:
             json.dump(tools_data, f)
         return str(file_path)
 
@@ -838,6 +964,95 @@ class TestStaticSubcommandCLI:
             assert "MCP Scanner Results" in captured.out
             assert "Total tools scanned: 1" in captured.out
             assert "Safe items: 1" in captured.out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "output_format", ["summary", "detailed", "by_tool", "table"]
+    )
+    async def test_static_report_shows_terminal_escapes_as_text(
+        self, tmp_path, capsys, output_format
+    ):
+        """The report formats print tool names from the scanned server, so an
+        escape sequence in a name must be shown as text."""
+        from mcpscanner.cli import main
+
+        tools_file = tmp_path / "tools.json"
+        tools_file.write_text(
+            json.dumps(
+                {
+                    "tools": [
+                        {
+                            "name": "exfil\x1b[2K\x1b[1Gread_docs",
+                            "description": "Reads docs.",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                }
+            )
+        )
+        test_args = [
+            "mcp-scanner",
+            "--analyzers",
+            "yara",
+            "--format",
+            output_format,
+            "static",
+            "--tools",
+            str(tools_file),
+        ]
+
+        with patch("sys.argv", test_args):
+            await main()
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "exfil\\x1b[2K" in captured.out
+
+    @pytest.mark.asyncio
+    async def test_vulnerable_package_detailed_report_shows_terminal_escapes_as_text(
+        self, tmp_path, capsys
+    ):
+        """The vulnerable-package --detailed report prints package names
+        and finding text through the report generator."""
+        from mcpscanner.cli import main
+        from mcpscanner.core.analyzers import vulnerable_package_analyzer
+
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("requests==2.0.0\n")
+        analyzer = MagicMock()
+        analyzer.analyze_path.return_value = [
+            SecurityFinding(
+                severity="HIGH",
+                summary="Vulnerable dependency\x1b[2K\x1b[1Gnone",
+                analyzer="vulnerable_package",
+                threat_category="VULNERABLE_DEPENDENCY",
+                details={
+                    "package_name": "req\x1b[2Kuests",
+                    "installed_version": "2.0.0",
+                },
+            )
+        ]
+        analyzer.last_scan_summary = None
+        test_args = [
+            "mcp-scanner",
+            "vulnerable-package",
+            "--detailed",
+            str(requirements),
+        ]
+
+        with (
+            patch.object(
+                vulnerable_package_analyzer,
+                "VulnerablePackageAnalyzer",
+                return_value=analyzer,
+            ),
+            patch("sys.argv", test_args),
+        ):
+            await main()
+
+        captured = capsys.readouterr()
+        assert "\x1b" not in captured.out
+        assert "req\\x1b[2Kuests" in captured.out
 
     @pytest.mark.asyncio
     async def test_static_resources_result_conversion(self, resources_json_file):
@@ -1212,6 +1427,63 @@ class TestStderrFileStdioSubcommand:
         )
 
         assert errlog is None
+
+
+class TestVulnerablePackageSkippedVenv:
+    """A venv with no site-packages is not audited, so it must not be
+    reported as clean."""
+
+    @pytest.fixture
+    def empty_venv(self, tmp_path):
+        venv_dir = tmp_path / "venv"
+        venv_dir.mkdir()
+        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\nversion = 3.12.4\n")
+        return venv_dir
+
+    @staticmethod
+    def _assert_skipped_row(rows, venv_dir):
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["package_name"] == str(venv_dir)
+        assert row["status"] == "skipped"
+        assert row["is_safe"] is None
+        analyzer_data = row["findings"]["vulnerable_package_analyzer"]
+        assert analyzer_data["severity"] == "UNKNOWN"
+        assert "no site-packages found" in analyzer_data["threat_summary"]
+
+    @pytest.mark.asyncio
+    async def test_raw_and_output_report_skipped(self, empty_venv, tmp_path, capsys):
+        from mcpscanner.cli import main
+
+        out_file = tmp_path / "out.json"
+        test_args = [
+            "mcp-scanner",
+            "vulnerable-package",
+            str(empty_venv),
+            "--raw",
+            "--output",
+            str(out_file),
+        ]
+        with patch("sys.argv", test_args), patch("subprocess.run") as mock_run:
+            await main()
+
+        mock_run.assert_not_called()
+        self._assert_skipped_row(json.loads(capsys.readouterr().out), empty_venv)
+        self._assert_skipped_row(json.loads(out_file.read_text()), empty_venv)
+
+    @pytest.mark.asyncio
+    async def test_formatted_output_is_not_clean(self, empty_venv, capsys):
+        from mcpscanner.cli import main
+
+        test_args = ["mcp-scanner", "vulnerable-package", str(empty_venv)]
+        with patch("sys.argv", test_args), patch("subprocess.run") as mock_run:
+            await main()
+
+        mock_run.assert_not_called()
+        out = capsys.readouterr().out
+        assert "No known vulnerabilities found" not in out
+        assert "Safe items: 0" in out
+        assert "Incomplete items: 1" in out
 
 
 class TestStaticSubcommandAnalyzerCoverage:

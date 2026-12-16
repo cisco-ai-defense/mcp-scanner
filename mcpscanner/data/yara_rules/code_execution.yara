@@ -22,7 +22,7 @@ rule code_execution{
         $generic_exec_calls = /\b(system|exec(file)?|popen|spawn|eval|compile|shell_exec|passthru|proc_open)\(/
 
         // Python specific execution calls
-        $python_exec_calls = /\b(os\.(system|popen|spawn|execv?p?e?|spawnv?p?e?)|subprocess\.|__import__)\s*\(/i
+        $python_exec_calls = /\b(os\.(system|popen|spawn|exec[lv]?p?e?|spawn[lv]?p?e?)|subprocess\.|__import__)\s*\(/i
 
         // JS or TS specific execution calls
         $js_ts_exec_calls = /\b(child_process\b|Function\s*\(|vm\.(runInThisContext|runInNewContext|createScript))/i
