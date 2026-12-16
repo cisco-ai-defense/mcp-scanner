@@ -339,6 +339,9 @@ def build_infrastructure_error_finding(
     }
     if model:
         details["model"] = model
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        details["error_code"] = str(code)
     return SecurityFinding(
         severity="INFO",
         summary=(
