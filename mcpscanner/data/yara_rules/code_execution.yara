@@ -24,6 +24,10 @@ rule code_execution{
         // Python specific execution calls
         $python_exec_calls = /\b(os\.(system|popen|spawn|exec[lv]?p?e?|spawn[lv]?p?e?)|subprocess\.|__import__)\s*\(/i
 
+        // Python asyncio execution calls: asyncio.create_subprocess_shell/exec
+        // (also imported bare) and the low-level loop.subprocess_shell/exec
+        $python_async_exec_calls = /\b(create_subprocess_(shell|exec)|\w+\.subprocess_(shell|exec))\s*\(/i
+
         // JS or TS specific execution calls
         $js_ts_exec_calls = /\b(child_process\b|Function\s*\(|vm\.(runInThisContext|runInNewContext|createScript))/i
 
@@ -40,6 +44,9 @@ rule code_execution{
 
         // Python execution calls
         $python_exec_calls or
+
+        // Python asyncio execution calls
+        $python_async_exec_calls or
 
         // JS or TS execution calls
         $js_ts_exec_calls or
