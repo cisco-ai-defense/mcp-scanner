@@ -112,9 +112,16 @@ def _analysis_response(status: str) -> _FakeResponse:
     )
 
 
-def _make_analyzer(monkeypatch: pytest.MonkeyPatch, session: _FakeSession) -> VirusTotalAnalyzer:
+def _make_analyzer(
+    monkeypatch: pytest.MonkeyPatch,
+    session: _FakeSession,
+    *,
+    upload_files: bool = True,
+) -> VirusTotalAnalyzer:
     monkeypatch.setattr(vt_mod.time, "sleep", lambda _secs: None)
-    analyzer = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=True)
+    analyzer = VirusTotalAnalyzer(
+        api_key="test-key", enabled=True, upload_files=upload_files
+    )
     analyzer.session = session
     return analyzer
 
@@ -212,6 +219,118 @@ def test_upload_and_scan_post_retry_fallback_bypasses_stale_cache(
     assert finding.details["malicious_count"] == 15
     assert len(session.get_analysis_calls) == 6
     assert session.get_file_calls == [file_hash, file_hash]
+
+
+def test_upload_and_scan_fallback_zero_engines_returns_none_and_avoids_cache_poisoning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = tmp_path / "queued_empty_stats.exe"
+    payload.write_bytes(b"MZ" + b"\xbb" * 48)
+
+    helper = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=True)
+    file_hash = helper._calculate_sha256(payload)
+    empty_stats_response = _FakeResponse(
+        200, {"data": {"attributes": {"last_analysis_stats": {}}}}
+    )
+    session = _FakeSession(
+        file_responses={
+            file_hash: [
+                empty_stats_response,
+            ]
+        },
+        analysis_responses=[_analysis_response("queued")],
+    )
+    analyzer = _make_analyzer(monkeypatch, session)
+    # Seed pre-upload 404 negative cache entry as analyze_file/analyze_directory do
+    analyzer._hash_cache[file_hash] = (None, False)
+
+    result = analyzer._upload_and_scan(payload, file_hash)
+
+    assert result is None
+    assert file_hash not in analyzer._hash_cache
+    assert len(session.get_analysis_calls) == 6
+    assert session.get_file_calls == [file_hash]
+
+
+def test_zero_engine_report_not_counted_clean_and_not_cached_for_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan_dir = tmp_path / "pkg"
+    scan_dir.mkdir()
+    malware_bytes = b"MZ" + b"\x55" * 64
+    copy_a = scan_dir / "a.exe"
+    copy_b = scan_dir / "b.exe"
+    copy_a.write_bytes(malware_bytes)
+    copy_b.write_bytes(malware_bytes)
+
+    helper = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=True)
+    mal_hash = helper._calculate_sha256(copy_a)
+    empty_stats_response = _FakeResponse(
+        200, {"data": {"attributes": {"last_analysis_stats": {}}}}
+    )
+    session = _FakeSession(
+        file_responses={
+            mal_hash: [
+                _FakeResponse(404),  # a.exe pre-upload lookup
+                empty_stats_response,  # a.exe completed-poll lookup (0 engines)
+                empty_stats_response,  # a.exe fallback lookup (still 0 engines)
+                _vt_report_response(malicious=25, undetected=45),  # b.exe gets real report
+            ]
+        },
+        analysis_responses=[
+            _analysis_response("completed"),
+            _analysis_response("queued"),
+        ],
+    )
+    analyzer = _make_analyzer(monkeypatch, session)
+
+    findings = analyzer.analyze_directory(str(scan_dir))
+
+    assert len(findings) == 1
+    assert findings[0].details["file_path"] == "b.exe"
+    assert findings[0].details["malicious_count"] == 25
+    assert analyzer.validated_files == []
+    assert analyzer.last_scan_summary["clean"] == 0
+    assert analyzer.last_scan_summary["malicious"] == 1
+    assert analyzer.last_scan_summary["failed"] == 1
+    assert session.post_file_calls == 1
+    assert session.get_file_calls == [mal_hash, mal_hash, mal_hash, mal_hash]
+
+
+def test_non_upload_zero_engine_report_treated_as_incomplete_not_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan_dir = tmp_path / "readonly_pkg"
+    scan_dir.mkdir()
+    sample = scan_dir / "pending.exe"
+    sample.write_bytes(b"MZ" + b"\x77" * 32)
+
+    helper = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=False)
+    sample_hash = helper._calculate_sha256(sample)
+    empty_stats_response = _FakeResponse(
+        200, {"data": {"attributes": {"last_analysis_stats": {}}}}
+    )
+    session = _FakeSession(
+        file_responses={
+            sample_hash: [
+                empty_stats_response,
+                _vt_report_response(malicious=10, undetected=60),
+            ]
+        },
+    )
+    analyzer = _make_analyzer(monkeypatch, session, upload_files=False)
+
+    first_findings = analyzer.analyze_directory(str(scan_dir))
+    assert first_findings == []
+    assert analyzer.validated_files == []
+    assert analyzer.last_scan_summary["clean"] == 0
+    assert analyzer.last_scan_summary["failed"] == 1
+    assert sample_hash not in analyzer._hash_cache
+
+    # Next scan can still observe the completed engines instead of hitting a 0-engine cache
+    second_findings = analyzer.analyze_directory(str(scan_dir))
+    assert len(second_findings) == 1
+    assert second_findings[0].details["malicious_count"] == 10
 
 
 def test_discover_files_keeps_files_under_dotted_and_parent_relative_ancestors(

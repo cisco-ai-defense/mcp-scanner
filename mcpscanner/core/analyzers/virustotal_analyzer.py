@@ -307,6 +307,12 @@ class VirusTotalAnalyzer:
                         file_hash=file_hash,
                         vt_result=vt_result,
                     )
+                if vt_result.get("total_engines", 0) <= 0:
+                    logger.warning(
+                        "VirusTotal analysis incomplete (0 engines scanned): %s",
+                        file_path,
+                    )
+                    return None
                 logger.info(
                     "File is clean: %s (%d/%d vendors)",
                     file_path,
@@ -437,6 +443,12 @@ class VirusTotalAnalyzer:
                             total,
                             relative_path,
                         )
+                    elif total <= 0:
+                        logger.warning(
+                            "VT analysis incomplete (0 engines scanned) — %s",
+                            relative_path,
+                        )
+                        count_failed += 1
                     else:
                         logger.info(
                             "VT result: clean (%d/%d vendors) — %s",
@@ -683,8 +695,10 @@ class VirusTotalAnalyzer:
 
         result, found, error = self._query_virustotal(file_hash)
 
-        # Cache successful lookups (don't cache errors)
-        if error is None:
+        # Cache successful lookups (don't cache errors or incomplete 0-engine reports)
+        if error is None and (
+            not found or (result and result.get("total_engines", 0) > 0)
+        ):
             self._hash_cache[file_hash] = (result, found)
 
         return result, found, error
@@ -918,7 +932,14 @@ class VirusTotalAnalyzer:
             if error:
                 logger.warning("Post-upload lookup failed: %s", error)
                 return None
-            return result
+            if result and result.get("total_engines", 0) > 0:
+                return result
+            if result is not None:
+                logger.warning(
+                    "Post-upload lookup returned 0 engines for %s — treating as incomplete",
+                    file_path.name,
+                )
+            return None
 
         except httpx.RequestError as e:
             logger.warning("File upload to VirusTotal failed: %s", e)
