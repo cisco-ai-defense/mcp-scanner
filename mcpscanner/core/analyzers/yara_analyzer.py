@@ -254,13 +254,14 @@ def _matching_variants(
     them treated as invisible characters, so "ig\\ufe0fnore" is matched as
     "ignore" without changing how visible text is scanned.
 
-    Each reading is also matched with typographic apostrophes folded to ASCII,
-    so "don\\u2019t" is read as "don't". The unfolded reading is kept because
+    Each reading, the original text included, is also matched with
+    typographic apostrophes folded to ASCII, so "don\\u2019t" is read as
+    "don't". The unfolded reading is kept because
     an ASCII apostrophe ends a quoted string in some rules, and folding alone
     would cut "LOAD_FILE('/etc/a\\u2019.passwd')" short.
     """
     variants = [content]
-    candidates = []
+    candidates = [_fold_apostrophes(content)]
     for drop_selectors in (False, True):
         candidates.append(
             _normalize_for_matching(content, drop_variation_selectors=drop_selectors)
