@@ -456,7 +456,7 @@ wheels = [
 
 [[package]]
 name = "cisco-ai-mcp-scanner"
-version = "4.8.8"
+version = "4.8.9"
 source = { editable = "." }
 dependencies = [
     { name = "expandvars" },

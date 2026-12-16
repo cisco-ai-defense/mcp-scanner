@@ -178,7 +178,7 @@ class StaticAnalyzer:
         if not path.is_file():
             raise ValueError(f"Not a file: {file_path}")
 
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             try:
                 return json.load(f)
             except json.JSONDecodeError as e:
