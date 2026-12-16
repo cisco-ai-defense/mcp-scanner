@@ -16,6 +16,8 @@
 
 # tests/test_scanner.py
 
+import asyncio
+
 import pytest
 import respx
 from unittest.mock import patch, AsyncMock, MagicMock
@@ -1534,3 +1536,105 @@ async def test_get_stdio_session_errlog_defaults_to_sys_stderr(config):
 
     assert await _stdio_client_errlog(config) is sys.stderr
     assert await _stdio_client_errlog(config, errlog=None) is sys.stderr
+
+
+def _stub_stdio_client():
+    client_context = MagicMock()
+    client_context.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
+    client_context.__aexit__ = AsyncMock(return_value=None)
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    return client_context, session
+
+
+@pytest.mark.asyncio
+async def test_get_stdio_session_retries_timed_out_probe_within_timeout(config):
+    """A probe that times out while the server is still starting is sent again."""
+    import sys
+
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=["-c", "pass"])
+    client_context, session = _stub_stdio_client()
+    negotiate = AsyncMock(
+        side_effect=[
+            _mcp_error(-32001, "Request 'server/discover' timed out"),
+            _mcp_error(-32001, "Request 'server/discover' timed out"),
+            SimpleNamespace(),
+        ]
+    )
+
+    with (
+        patch("mcpscanner.core.scanner.stdio_client", return_value=client_context),
+        patch("mcpscanner.core.scanner.ClientSession", return_value=session),
+        patch.object(scanner, "_negotiate_mcp_session", negotiate),
+    ):
+        ctx, got_session = await scanner._get_stdio_session(server, timeout=30)
+
+    assert ctx is client_context
+    assert got_session is session
+    assert negotiate.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_get_stdio_session_reports_timeout_when_probe_outlives_it(config):
+    import sys
+
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=["-c", "pass"])
+    client_context, session = _stub_stdio_client()
+
+    async def slow_timeout(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        raise _mcp_error(-32001, "Request 'server/discover' timed out")
+
+    with (
+        patch("mcpscanner.core.scanner.stdio_client", return_value=client_context),
+        patch("mcpscanner.core.scanner.ClientSession", return_value=session),
+        patch.object(scanner, "_negotiate_mcp_session", side_effect=slow_timeout),
+    ):
+        with pytest.raises(MCPConnectionError, match="longer than 0.2 seconds"):
+            await scanner._get_stdio_session(server, timeout=0.2)
+
+    client_context.__aexit__.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_stdio_session_does_not_retry_initialize_timeout(config):
+    """A -32001 from the legacy initialize() fallback is not a slow start."""
+    import sys
+
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=["-c", "pass"])
+    client_context, session = _stub_stdio_client()
+    negotiate = AsyncMock(side_effect=_mcp_error(-32001, "Initialization timed out"))
+
+    with (
+        patch("mcpscanner.core.scanner.stdio_client", return_value=client_context),
+        patch("mcpscanner.core.scanner.ClientSession", return_value=session),
+        patch.object(scanner, "_negotiate_mcp_session", negotiate),
+    ):
+        with pytest.raises(MCPConnectionError, match="Initialization timed out"):
+            await scanner._get_stdio_session(server, timeout=30)
+
+    assert negotiate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_get_stdio_session_does_not_retry_other_probe_errors(config):
+    import sys
+
+    scanner = Scanner(config)
+    server = StdioServer(command=sys.executable, args=["-c", "pass"])
+    client_context, session = _stub_stdio_client()
+    negotiate = AsyncMock(side_effect=_mcp_error(-32603, "Internal error"))
+
+    with (
+        patch("mcpscanner.core.scanner.stdio_client", return_value=client_context),
+        patch("mcpscanner.core.scanner.ClientSession", return_value=session),
+        patch.object(scanner, "_negotiate_mcp_session", negotiate),
+    ):
+        with pytest.raises(MCPConnectionError, match="Internal error"):
+            await scanner._get_stdio_session(server, timeout=30)
+
+    assert negotiate.await_count == 1
