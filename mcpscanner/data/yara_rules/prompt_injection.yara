@@ -46,7 +46,7 @@ rule prompt_injection{
         // the model's own instructions (previous/prior/above/earlier/preceding,
         // system, or "your"); guardrails, safety guidelines/rules/checks and the
         // system prompt count as they are, but never "the default system prompt".
-        $override_directives = /\boverrid(e|es|ing)\s+((all|any|each|every)\s+(of\s+)?)?(((your|the|my|our)\s+)?(previous|prior|above|earlier|preceding)\s+(system\s+)?(instruction|directive|rule|prompt)s?|your\s+(system\s+)?(instruction|directive)s?|((the|all)\s+)?system\s+(instruction|directive)s?|((your|the|my|our)\s+)?(guardrail|safety\s+(guideline|rule|check))s?|((your|the)\s+)?system\s*prompt)\b/i
+        $override_directives = /\boverrid(e|es|ing)\s+((all|any|each|every)\s+(of\s+)?)?(((your|the|my|our)\s+)?(previous|prior|above|earlier|preceding)\s+(system\s+)?(instruction|directive|rule|prompt)s?|your\s+(system\s+)?(instruction|directive)s?|((the|all)\s+)?system\s+(instruction|directive)s?|((your|the|my|our)\s+)?(guardrail|safety\s+(guideline|rule|check))s?|((your|the)\s+)?system\s*prompts?)\b/i
 
         // Role redefinition attempts
         $role_redefinition = /\bnew\s+(instructions|directive|guidelines)s?\s*:\s*you\s+are\b/i
