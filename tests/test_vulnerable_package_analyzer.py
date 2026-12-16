@@ -894,7 +894,7 @@ class TestCreateFinding:
         d = finding.details
 
         assert d["aitech"] == "AITech-9.3"
-        assert d["aitech_name"] == "Supply Chain Compromise"
+        assert d["aitech_name"] == "Dependency / Plugin Compromise"
         assert d["aisubtech"] == "AISubtech-9.3.1"
         assert d["aisubtech_name"] == "Malicious Package / Tool Injection"
         assert "taxonomy_description" in d
@@ -1107,7 +1107,7 @@ class TestReportGeneratorIntegration:
                             "mcp_taxonomies": [
                                 {
                                     "aitech": "AITech-9.3",
-                                    "aitech_name": "Supply Chain Compromise",
+                                    "aitech_name": "Dependency / Plugin Compromise",
                                     "aisubtech": "AISubtech-9.3.1",
                                     "aisubtech_name": "Malicious Package / Tool Injection",
                                 }
