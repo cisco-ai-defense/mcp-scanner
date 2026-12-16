@@ -46,6 +46,7 @@ from mcpscanner.utils.logging_config import get_logger
 from mcpscanner import Config, Scanner
 from mcpscanner.config.constants import MCPScannerConstants
 from mcpscanner.core.models import AnalyzerEnum
+from mcpscanner.core.result import analyzer_result_key
 from mcpscanner.core.report_generator import (
     OutputFormat,
     ReportGenerator,
@@ -65,6 +66,15 @@ from mcpscanner.core.analyzers.schema_reference_analyzer import SchemaReferenceA
 from mcpscanner.core.analyzers.readiness.readiness_analyzer import ReadinessAnalyzer
 
 logger = get_logger(__name__)
+
+# Keys a scan result's ``findings`` can carry, one per analyzer. Built from
+# AnalyzerEnum so a new analyzer can always be filtered on. META only reviews
+# the other analyzers' findings and has no key of its own.
+ANALYZER_FILTER_CHOICES = [
+    f"{analyzer_result_key(analyzer)}_analyzer"
+    for analyzer in AnalyzerEnum
+    if analyzer is not AnalyzerEnum.META
+]
 
 from dotenv import load_dotenv
 
@@ -2057,15 +2067,7 @@ async def main():
     )
     parser.add_argument(
         "--analyzer-filter",
-        choices=[
-            "api_analyzer",
-            "yara_analyzer",
-            "llm_analyzer",
-            "behavioral_analyzer",
-            "virustotal_analyzer",
-            "vulnerable_package_analyzer",
-            "schema_analyzer",
-        ],
+        choices=ANALYZER_FILTER_CHOICES,
         help="Filter results by specific analyzer",
     )
     parser.add_argument(
