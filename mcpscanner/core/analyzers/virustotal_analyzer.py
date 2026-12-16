@@ -300,43 +300,24 @@ class VirusTotalAnalyzer:
                 )
                 return None
 
+            evaluated_result: Optional[Dict[str, Any]] = None
             if hash_found:
-                if vt_result.get("malicious", 0) > 0:
-                    return self._create_finding(
-                        file_path=file_path,
-                        file_hash=file_hash,
-                        vt_result=vt_result,
-                    )
-                if vt_result.get("total_engines", 0) <= 0:
-                    logger.warning(
-                        "VirusTotal analysis incomplete (0 engines scanned): %s",
-                        file_path,
-                    )
-                    return None
-                logger.info(
-                    "File is clean: %s (%d/%d vendors)",
-                    file_path,
-                    vt_result.get("malicious", 0),
-                    vt_result.get("total_engines", 0),
-                )
-                return None
-
-            # Hash not found — upload if enabled
-            if self.upload_files:
+                evaluated_result = vt_result
+            elif self.upload_files:
                 logger.info(
                     "Hash not found in VT — uploading %s for analysis", file_path
                 )
-                vt_result = self._upload_and_scan(path, file_hash)
-                if vt_result and vt_result.get("malicious", 0) > 0:
-                    return self._create_finding(
-                        file_path=file_path,
-                        file_hash=file_hash,
-                        vt_result=vt_result,
-                    )
+                evaluated_result = self._upload_and_scan(path, file_hash)
             else:
                 logger.info(
                     "Hash not found in VT (upload disabled): %s", file_path
                 )
+
+            if evaluated_result is not None:
+                finding, _ = self._evaluate_vt_report(
+                    file_path, file_hash, evaluated_result
+                )
+                return finding
 
         except Exception as e:
             logger.warning("VirusTotal scan failed for %s: %s", file_path, e)
@@ -430,69 +411,38 @@ class VirusTotalAnalyzer:
 
                 count_scanned += 1
 
+                evaluated_result: Optional[Dict[str, Any]] = None
                 if hash_found:
-                    total = vt_result.get("total_engines", 0)
-                    malicious = vt_result.get("malicious", 0)
-                    suspicious = vt_result.get("suspicious", 0)
-
-                    if malicious > 0 or suspicious > 0:
-                        logger.warning(
-                            "VT result: %d malicious, %d suspicious out of %d vendors — %s",
-                            malicious,
-                            suspicious,
-                            total,
-                            relative_path,
-                        )
-                    elif total <= 0:
-                        logger.warning(
-                            "VT analysis incomplete (0 engines scanned) — %s",
-                            relative_path,
-                        )
+                    if vt_result is None:
                         count_failed += 1
                     else:
-                        logger.info(
-                            "VT result: clean (%d/%d vendors) — %s",
-                            malicious,
-                            total,
-                            relative_path,
-                        )
-                        validated_files.append(relative_path)
-                        count_clean += 1
-
-                    if malicious > 0:
-                        finding = self._create_finding(
-                            file_path=relative_path,
-                            file_hash=file_hash,
-                            vt_result=vt_result,
-                        )
-                        findings.append(finding)
-                        count_malicious += 1
-
+                        evaluated_result = vt_result
                 elif self.upload_files:
                     logger.info(
                         "Hash not found — uploading %s for analysis", relative_path
                     )
-                    vt_result = self._upload_and_scan(file_path, file_hash)
-
-                    if vt_result:
-                        if vt_result.get("malicious", 0) > 0:
-                            finding = self._create_finding(
-                                file_path=relative_path,
-                                file_hash=file_hash,
-                                vt_result=vt_result,
-                            )
-                            findings.append(finding)
-                            count_malicious += 1
-                        else:
-                            validated_files.append(relative_path)
-                            count_clean += 1
-                    else:
+                    evaluated_result = self._upload_and_scan(file_path, file_hash)
+                    if evaluated_result is None:
                         count_failed += 1
                 else:
                     count_not_found += 1
                     logger.info(
                         "Hash not found in VT (upload disabled): %s", relative_path
                     )
+
+                if evaluated_result is not None:
+                    finding, status = self._evaluate_vt_report(
+                        relative_path, file_hash, evaluated_result
+                    )
+                    if finding is not None:
+                        findings.append(finding)
+                    if status == "malicious":
+                        count_malicious += 1
+                    elif status == "incomplete":
+                        count_failed += 1
+                    elif status == "clean":
+                        validated_files.append(relative_path)
+                        count_clean += 1
 
             except Exception as e:
                 logger.warning(
@@ -695,9 +645,12 @@ class VirusTotalAnalyzer:
 
         result, found, error = self._query_virustotal(file_hash)
 
-        # Cache successful lookups (don't cache errors or incomplete 0-engine reports)
+        # Cache completed reports; only cache 404 negative entries on normal
+        # pre-upload lookups so a transient post-upload 404 cannot re-poison
+        # the cache for a hash that was already uploaded.
         if error is None and (
-            not found or (result and result.get("total_engines", 0) > 0)
+            (not found and not bypass_cache)
+            or (found and result is not None and result.get("total_engines", 0) > 0)
         ):
             self._hash_cache[file_hash] = (result, found)
 
@@ -947,6 +900,48 @@ class VirusTotalAnalyzer:
         except Exception as e:
             logger.warning("Unexpected error during file upload: %s", e)
             return None
+
+    def _evaluate_vt_report(
+        self, target_path: str, file_hash: str, vt_result: Dict[str, Any]
+    ) -> Tuple[Optional[SecurityFinding], str]:
+        """Classify a VT file report consistently across lookup and upload paths."""
+        total = vt_result.get("total_engines", 0)
+        malicious = vt_result.get("malicious", 0)
+        suspicious = vt_result.get("suspicious", 0)
+
+        if malicious > 0 or suspicious > 0:
+            logger.warning(
+                "VT result: %d malicious, %d suspicious out of %d vendors — %s",
+                malicious,
+                suspicious,
+                total,
+                target_path,
+            )
+            if malicious > 0:
+                return (
+                    self._create_finding(
+                        file_path=target_path,
+                        file_hash=file_hash,
+                        vt_result=vt_result,
+                    ),
+                    "malicious",
+                )
+            return None, "suspicious"
+
+        if total <= 0:
+            logger.warning(
+                "VT analysis incomplete (0 engines scanned) — %s",
+                target_path,
+            )
+            return None, "incomplete"
+
+        logger.info(
+            "VT result: clean (%d/%d vendors) — %s",
+            malicious,
+            total,
+            target_path,
+        )
+        return None, "clean"
 
     # ------------------------------------------------------------------
     # Finding creation
