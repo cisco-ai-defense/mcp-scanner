@@ -57,6 +57,8 @@ async def test_code_execution_detected(text):
         "Uses subprocess.PIPE (captures output)",
         "Escapes arguments using subprocess.list2cmdline(args)",
         "Formats hex with printf \\x escapes in docs",
+        "Resets colours with printf '\\x1b[0m'",
+        'Colours output with printf "\\x1B[31mred\\x1b[0m"',
     ],
 )
 async def test_code_execution_benign_not_flagged(text):
