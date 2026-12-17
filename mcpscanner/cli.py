@@ -559,6 +559,15 @@ def _build_behavioral_results(
                     analyzer_finding["threat_vulnerability_classification"] = (
                         threat_vuln_classification
                     )
+                # Preserve the structured analysis status (e.g.
+                # ``alignment_skipped`` for pattern-only scans, ``errored``
+                # for inconclusive tools) so ``--raw`` and ``--output``
+                # keep the field the analyzer recorded in finding details.
+                for finding in group:
+                    analysis_status = (finding.details or {}).get("analysis_status")
+                    if analysis_status:
+                        analyzer_finding["analysis_status"] = analysis_status
+                        break
                 analyzer_findings[analyzer_key] = analyzer_finding
 
             results.append(
@@ -2806,9 +2815,15 @@ async def main():
 
             # --no-alignment: pattern-only source scan, no LLM provider key
             # needed (issue #170). The YARA ruleset still runs over the
-            # extracted MCP tool source.
+            # extracted MCP tool source. Forward the top-level --rules-path
+            # like every other subcommand does, so custom rulesets apply to
+            # the pattern scan as well.
             no_alignment = getattr(args, "no_alignment", False)
-            analyzer = BehavioralCodeAnalyzer(cfg, no_alignment=no_alignment)
+            analyzer = BehavioralCodeAnalyzer(
+                cfg,
+                no_alignment=no_alignment,
+                rules_dir=getattr(args, "rules_path", None),
+            )
             if no_alignment:
                 print(
                     "Note: --no-alignment skips LLM alignment verification; "
@@ -2907,11 +2922,15 @@ async def main():
                 analysis_scan_status(analyzer, []) == "error"
             )
             if had_analysis_failure and not has_verdict:
-                failed_scope = (
-                    "alignment check failed for " + ", ".join(errored_functions)
-                    if errored_functions
-                    else "analysis failed for part of the source"
-                )
+                if errored_functions:
+                    # In ``--no-alignment`` mode the UNKNOWN rows come from
+                    # the YARA pattern scan, so name the stage that failed.
+                    check_label = "pattern scan" if no_alignment else "alignment check"
+                    failed_scope = f"{check_label} failed for " + ", ".join(
+                        errored_functions
+                    )
+                else:
+                    failed_scope = "analysis failed for part of the source"
                 if not results:
                     # Nothing left to report: fail before writing an empty,
                     # clean-looking result to stdout or --output.

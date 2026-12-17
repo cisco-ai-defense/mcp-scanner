@@ -530,7 +530,7 @@ mcp-scanner behavioral /path/to/mcp_server.py --output results.json --format raw
 mcp-scanner behavioral /path/to/mcp_server.py --no-alignment
 ```
 
-Pattern-scan findings are reported under `yara_analyzer` (show them alone with `--analyzer-filter yara_analyzer`); tools with no pattern match are reported as safe with alignment verification marked as skipped.
+Pattern-scan findings are reported under `yara_analyzer` (show them alone with `--analyzer-filter yara_analyzer`); tools with no pattern match are reported as safe with alignment verification marked as skipped. Tools the pattern scan could not check (a failed rule evaluation, or no extractable source) are reported as inconclusive (`UNKNOWN`) instead of safe. The top-level `--rules-path` flag selects a custom YARA rules directory for the scan.
 
 
 See [Behavioral Scanning Documentation](https://github.com/cisco-ai-defense/mcp-scanner/tree/main/docs/behavioral-scanning.md) for complete technical details.

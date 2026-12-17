@@ -217,7 +217,13 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         >>> findings = await analyzer.analyze("/path/to/mcp_server.py", {})
     """
 
-    def __init__(self, config: Config, *, no_alignment: bool = False):
+    def __init__(
+        self,
+        config: Config,
+        *,
+        no_alignment: bool = False,
+        rules_dir: Optional[Union[str, Path]] = None,
+    ):
         """Initialize the BehavioralCodeAnalyzer.
 
         Args:
@@ -227,6 +233,10 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
                 requirement) and runs the YARA ruleset over the extracted
                 MCP tool text instead, so source scanning works in CI
                 without LLM spend.
+            rules_dir: Optional custom path to a YARA rules directory used
+                by the pattern-only scan (mirrors the CLI ``--rules-path``
+                flag other subcommands forward to ``YaraAnalyzer``).
+                ``None`` keeps the bundled default ruleset.
 
         Raises:
             ValueError: If LLM provider API key is not configured and
@@ -240,7 +250,7 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             # No LLM interaction at all: leave ``alignment_orchestrator``
             # None and compile the YARA rules used by the pattern scan.
             self.alignment_orchestrator = None
-            self._yara_analyzer = YaraAnalyzer()
+            self._yara_analyzer = YaraAnalyzer(rules_dir=rules_dir)
             self.logger.info(
                 "BehavioralCodeAnalyzer initialized in pattern-only mode "
                 "(alignment verification skipped)"
@@ -1128,10 +1138,13 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
     def _tool_pattern_scan_text(func_context: Any) -> str:
         """Best-effort model-visible text of one extracted MCP tool.
 
-        Tree-sitter extractions provide the function ``source``; the Python
-        AST extractor provides ``docstring`` and ``string_literals``
-        instead. Whatever the extractor produced is what the pattern scan
-        can see, so concatenate all of it.
+        The Python AST extractors and the Tree-sitter extractor all provide
+        the function ``source`` (comments and non-literal code included);
+        ``docstring`` and ``string_literals`` are additional fragments that
+        may carry text the raw source slice does not (e.g. a decorator
+        description overriding the docstring). Whatever the extractor
+        produced is what the pattern scan can see, so concatenate all of
+        it; YARA deduplicates matches per rule, so overlap is harmless.
         """
         parts: List[str] = []
         docstring = getattr(func_context, "docstring", None)
@@ -1149,6 +1162,36 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             )
         return "\n".join(parts)
 
+    def _pattern_scan_inconclusive(
+        self, tool_name: str, fc: Any, file_path: str, analysis_status: str
+    ) -> SecurityFinding:
+        """Synthesise the UNKNOWN record for a tool the pattern scan could
+        not check (scan raised, or no extractable text existed).
+
+        Mirrors the alignment-mode ``errored`` synthesis: an inconclusive
+        tool must never come back as a blanket SAFE verdict.
+        """
+        decorator_types = list(getattr(fc, "decorator_types", []) or [])
+        return SecurityFinding(
+            severity="UNKNOWN",
+            summary=(
+                "Pattern scan did not complete for this tool; "
+                "finding is inconclusive"
+            ),
+            threat_category="",
+            analyzer="Behavioral",
+            details={
+                "function_name": tool_name,
+                "decorator_type": (
+                    decorator_types[0] if decorator_types else "unknown"
+                ),
+                "line_number": getattr(fc, "line_number", 0),
+                "source_file": file_path,
+                "no_findings": False,
+                "analysis_status": analysis_status,
+            },
+        )
+
     async def _pattern_scan_functions(
         self, func_contexts: List[Any], file_path: str
     ) -> List[SecurityFinding]:
@@ -1159,19 +1202,30 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         credential exposure, injection keywords) run over the tool's
         docstring/source/string literals, so a source-only CI scan still
         reports threats instead of a blanket "nothing checked" result.
+
+        Tools the scan could not actually check — ``analyze()`` raised on
+        them, or no text could be extracted at all (unresolved /
+        cross-file registration stubs) — come back as UNKNOWN findings so
+        the SAFE synthesis step cannot turn a failed scan into a false
+        "safe" verdict.
         """
         findings: List[SecurityFinding] = []
         for fc in func_contexts:
+            tool_name = getattr(fc, "name", "unknown")
             scan_text = self._tool_pattern_scan_text(fc)
             if not scan_text.strip():
                 self.logger.debug(
                     "behavioral pattern scan: no extractable text for tool=%s "
                     "path=%s",
-                    sanitize_log_value(str(getattr(fc, "name", "unknown"))),
+                    sanitize_log_value(str(tool_name)),
                     sanitize_log_value(file_path),
                 )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "no_extractable_text"
+                    )
+                )
                 continue
-            tool_name = getattr(fc, "name", "unknown")
             try:
                 tool_findings = await self._yara_analyzer.analyze(
                     scan_text,
@@ -1186,6 +1240,11 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
                     sanitize_log_value(file_path),
                     type(e).__name__,
                     truncate(e),
+                )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "pattern_scan_failed"
+                    )
                 )
                 continue
             for finding in tool_findings:

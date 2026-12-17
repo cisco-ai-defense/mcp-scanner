@@ -77,6 +77,18 @@ What changes in the output:
 - Tools with no pattern match come back `SAFE` with
   `analysis_status: "alignment_skipped"` in their finding details: the scan
   checked patterns, not docstring/behavior alignment.
+- Tools the pattern scan could not actually check — its rule evaluation
+  raised (`analysis_status: "pattern_scan_failed"`), or no text could be
+  extracted for them at all, e.g. unresolved/cross-file registration stubs
+  (`analysis_status: "no_extractable_text"`) — come back `UNKNOWN` instead of
+  `SAFE`, and the scan exits non-zero unless another tool produced a threat
+  verdict. An inconclusive tool is never reported as clean.
+- The top-level `--rules-path` flag works here as well, so a custom YARA
+  rules directory replaces the bundled ruleset for the pattern scan:
+
+  ```bash
+  mcp-scanner --rules-path /path/to/custom/rules behavioral /path/to/mcp_server.py --no-alignment
+  ```
 
 What it does not do: detect semantic mismatches between what a tool claims and
 what it does — that comparison is the LLM's job. Pattern-only mode is the

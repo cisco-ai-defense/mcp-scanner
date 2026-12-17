@@ -4768,6 +4768,10 @@ class NativeAnalyzer:
             env_var_access=[],
             global_writes=global_writes,
             attribute_access=attribute_access,
+            # Raw function source (comments and non-literal code included)
+            # so text-scanning consumers see the complete function body,
+            # mirroring the Tree-sitter extractor.
+            source=ast.get_source_segment(self.source_code, node),
         )
 
     def _py_get_node_name(self, node: ast.expr) -> str:

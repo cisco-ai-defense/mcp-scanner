@@ -395,6 +395,12 @@ class ContextExtractor:
         global_writes = self._extract_global_writes(node)
         attribute_access = self._extract_attribute_access(node)
 
+        # Raw function source (comments and non-literal code included), so
+        # consumers that scan the tool text (e.g. the behavioral
+        # ``--no-alignment`` YARA pattern scan) see the complete function
+        # instead of only the LLM-capped string-literal list.
+        source = ast.get_source_segment(self.source_code, node)
+
         return FunctionContext(
             name=name,
             decorator_types=decorator_types,
@@ -422,6 +428,7 @@ class ContextExtractor:
             env_var_access=env_var_access,
             global_writes=global_writes,
             attribute_access=attribute_access,
+            source=source,
         )
 
     def _extract_parameters(self, node: ast.FunctionDef) -> List[Dict[str, Any]]:
