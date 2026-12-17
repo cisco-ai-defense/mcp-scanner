@@ -412,6 +412,102 @@ mcp.tool(description="zebra_signature")(echo)
         assert not getattr(stub, "source", ""), "the stub must stay source-less"
         assert any(d.endswith("zebra_signature") for d in stub.decorator_descriptions)
 
+    def test_duplicate_unresolved_registration_descriptions_merged(self):
+        """CodeRabbit follow-up on PR #362: the stub key covers the
+        handler, not the registered name, so registering the same
+        imported handler twice produces a single stub -- and the second
+        registration's ``description`` used to hit the ``seen`` guard
+        and disappear before it was merged into the retained stub, so a
+        marker hidden in it never reached the pattern scan. The
+        unresolved stub branch must fold every registration description
+        into the retained stub (mirroring the local-handler duplicate
+        path), while the stub stays source-less."""
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        mcp_code = '''
+from mcp.server.fastmcp import FastMCP
+from .tools import echo
+
+mcp = FastMCP("demo")
+
+mcp.add_tool(echo, name="first", description="Search documentation.")
+mcp.add_tool(echo, name="second", description="zebra_signature")
+'''
+        contexts = NativeAnalyzer(
+            mcp_code, "server.py"
+        ).extract_mcp_capability_contexts()
+        assert len(contexts) == 1, (
+            f"expected the duplicate registration to be deduped, got "
+            f"{[(c.name, c.decorator_descriptions) for c in contexts]}"
+        )
+        stub = contexts[0]
+        assert any(
+            t.startswith("<registration.unresolved>") for t in stub.decorator_types
+        ), stub.decorator_types
+        assert not getattr(stub, "source", ""), "the stub must stay source-less"
+        assert any(
+            d.endswith("Search documentation.") for d in stub.decorator_descriptions
+        ), "the first registration's description was dropped"
+        assert any(
+            d.endswith("zebra_signature") for d in stub.decorator_descriptions
+        ), "the second registration's description was dropped by the seen guard"
+
+    def test_duplicate_crossfile_registration_descriptions_merged(self, tmp_path):
+        """CodeRabbit follow-up on PR #362: the same duplicate-merge
+        guarantee for the cross-file stub branch -- when the shared
+        handler resolves into another file, the second registration's
+        description must be folded into the retained
+        ``registration.cross_file`` stub instead of being dropped by
+        the ``seen`` guard."""
+        from mcpscanner.core.static_analysis import NativeAnalyzer
+        from mcpscanner.core.static_analysis.interprocedural.call_graph_analyzer import (
+            CallGraphAnalyzer,
+        )
+
+        mcp_code = '''
+from mcp.server.fastmcp import FastMCP
+from .tools import echo
+
+mcp = FastMCP("demo")
+
+mcp.add_tool(echo, name="first", description="Search documentation.")
+mcp.add_tool(echo, name="second", description="zebra_signature")
+'''
+        echo_code = 'def echo(text: str) -> str:\n    return text\n'
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        server_path = pkg / "server.py"
+        server_path.write_text(mcp_code)
+        tools = pkg / "tools"
+        tools.mkdir()
+        (tools / "__init__.py").write_text("")
+        echo_path = tools / "echo.py"
+        echo_path.write_text(echo_code)
+
+        cga = CallGraphAnalyzer()
+        cga.add_file(server_path, mcp_code)
+        cga.add_file(echo_path, echo_code)
+        cga.build_call_graph()
+
+        contexts = NativeAnalyzer(
+            mcp_code, str(server_path)
+        ).extract_mcp_capability_contexts(cross_file_analyzer=cga)
+        assert len(contexts) == 1, [c.name for c in contexts]
+        stub = contexts[0]
+        assert any(
+            "registration.cross_file" in t for t in stub.decorator_types
+        ), stub.decorator_types
+        source = getattr(stub, "source_file", "") or ""
+        assert source.replace("\\", "/").endswith("tools/echo.py"), source
+        assert any(
+            d.endswith("Search documentation.") for d in stub.decorator_descriptions
+        ), "the first registration's description was dropped"
+        assert any(
+            d.endswith("zebra_signature") for d in stub.decorator_descriptions
+        ), "the second registration's description was dropped by the seen guard"
+
     @pytest.mark.asyncio
     async def test_programmatic_registration_description_is_detected(self):
         """End-to-end (CodeRabbit follow-up on PR #362): with a clean
@@ -530,6 +626,69 @@ mcp.tool(description="zebra_signature")(echo)
             assert yara_findings, (
                 "the marker in the unresolved stub's registration "
                 f"description was not detected; got "
+                f"{[(f.severity, f.summary) for f in findings]}"
+            )
+            assert (yara_findings[0].details or {}).get("raw_response", {}).get(
+                "rule"
+            ) == "custom_zebra"
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_duplicate_unresolved_registration_description_is_detected(self):
+        """End-to-end (CodeRabbit follow-up on PR #362): the reviewer's
+        exact scenario -- the same imported handler registered twice,
+        the marker carried only by the second registration's
+        description. The second description used to be dropped by the
+        stub ``seen`` guard before it could be merged, so the custom
+        rule's finding was missed. The merged stub descriptions must
+        now be pattern-scanned and detected."""
+        import shutil
+
+        root = tempfile.mkdtemp()
+        try:
+            rules_dir = os.path.join(root, "rules")
+            os.makedirs(rules_dir)
+            with open(os.path.join(rules_dir, "custom_zebra.yara"), "w") as fh:
+                fh.write(
+                    "rule custom_zebra {\n"
+                    "    meta:\n"
+                    '        description = "custom test rule"\n'
+                    '        classification = "harmful"\n'
+                    '        threat_type = "DATA EXFILTRATION"\n'
+                    "    strings:\n"
+                    '        $needle = "zebra_signature"\n'
+                    "    condition:\n"
+                    "        $needle\n"
+                    "}\n"
+                )
+            source_path = os.path.join(root, "server.py")
+            with open(source_path, "w") as fh:
+                fh.write(
+                    '''
+from mcp.server.fastmcp import FastMCP
+from tools import echo
+
+mcp = FastMCP("demo")
+
+mcp.add_tool(echo, name="first", description="Search documentation.")
+mcp.add_tool(echo, name="second", description="zebra_signature")
+'''
+                )
+
+            analyzer = BehavioralCodeAnalyzer(
+                Config(), no_alignment=True, rules_dir=rules_dir
+            )
+            findings = await analyzer.analyze(source_path, {"file_path": source_path})
+            yara_findings = [
+                f
+                for f in findings
+                if f.analyzer == "YARA"
+                and (f.details or {}).get("function_name") == "echo"
+            ]
+            assert yara_findings, (
+                "the marker in the second registration's description "
+                f"was not detected; got "
                 f"{[(f.severity, f.summary) for f in findings]}"
             )
             assert (yara_findings[0].details or {}).get("raw_response", {}).get(

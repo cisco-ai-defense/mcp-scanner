@@ -1517,7 +1517,7 @@ class NativeAnalyzer:
         handler_name_hint: Optional[str] = None,
         source_file: Optional[str] = None,
         description: Optional[str] = None,
-    ) -> None:
+    ) -> FunctionContext:
         """Emit a stub ``FunctionContext`` for an unresolved handler.
 
         Gap 8 design: rather than silently dropping a registration whose
@@ -1534,6 +1534,12 @@ class NativeAnalyzer:
         behavioral ``--no-alignment`` pattern scan still detect threats
         hidden in it. The stub stays source-less either way -- scanning
         the description is not a complete source check.
+
+        Returns the created stub so duplicate registrations can fold
+        their own descriptions into the retained stub (the stub key
+        covers the handler, not the registered name, so the same
+        imported handler registered twice produces one stub whose
+        later registration descriptions would otherwise be dropped).
         """
         name = registered_name or handler_name_hint or "<unresolved>"
         name = _effective_capability_name(registered_name, name, capability)
@@ -1567,6 +1573,7 @@ class NativeAnalyzer:
         if description:
             ctx.decorator_descriptions.append(description)
         out.append(ctx)
+        return ctx
 
     # -------------------------------------------------------------------------
     # Helpers for the new lazy/single-pass paths
@@ -1752,10 +1759,20 @@ class NativeAnalyzer:
                 # ``registration.cross_file`` stub like the TS path so
                 # consumers can show the user where the handler lives.
                 stub_key = (("crossfile", cross_file_path, label), cap_kind)
-                if stub_key in seen:
+                retained = seen.get(stub_key)
+                if retained is not None:
+                    # Duplicate registration for the same unresolved
+                    # handler (the stub key covers the handler, not the
+                    # registered name): fold this registration's
+                    # description into the retained stub so the pattern
+                    # scan still sees it. Mirrors the local-handler
+                    # duplicate path below.
+                    if registration_description:
+                        retained.decorator_descriptions.append(
+                            registration_description
+                        )
                     continue
-                seen[stub_key] = None
-                self._append_unresolved_capability(
+                seen[stub_key] = self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
                     registered_name=label,
@@ -1767,10 +1784,16 @@ class NativeAnalyzer:
                 continue
             if handler_node is None:
                 stub_key = (("unresolved", label), cap_kind)
-                if stub_key in seen:
+                retained = seen.get(stub_key)
+                if retained is not None:
+                    # Duplicate registration for the same unresolved
+                    # handler -- see the cross-file branch above.
+                    if registration_description:
+                        retained.decorator_descriptions.append(
+                            registration_description
+                        )
                     continue
-                seen[stub_key] = None
-                self._append_unresolved_capability(
+                seen[stub_key] = self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
                     registered_name=label,
