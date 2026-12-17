@@ -100,6 +100,14 @@ def _enrich_function_context_from_supplemental(
         primary.has_dangerous_imports or supplemental.has_dangerous_imports
     )
 
+    # Registration metadata (e.g. an ``mcp.add_tool`` description) lives
+    # only on the supplemental context; fold it into the retained context
+    # so the pattern scan's text stays complete after dedupe.
+    primary.decorator_descriptions = _merge_unique_preserve_order(
+        list(primary.decorator_descriptions or []),
+        list(supplemental.decorator_descriptions or []),
+    )
+
     seen_reach = set(primary.reachable_functions or [])
     for name in supplemental.reachable_functions or []:
         if name not in seen_reach:
@@ -1176,6 +1184,20 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             )
         return "\n".join(parts)
 
+    @staticmethod
+    def _handler_source_unavailable(func_context: Any) -> bool:
+        """True for registration stubs whose handler source is not in the
+        scanned file (``registration.cross_file`` /
+        ``registration.unresolved`` markers): the pattern scan can only
+        check the stub's registration metadata, never a complete source."""
+        decorator_types = getattr(func_context, "decorator_types", None) or []
+        return any(
+            str(dt).startswith(
+                ("<registration.cross_file>", "<registration.unresolved>")
+            )
+            for dt in decorator_types
+        )
+
     def _pattern_scan_inconclusive(
         self, tool_name: str, fc: Any, file_path: str, analysis_status: str
     ) -> SecurityFinding:
@@ -1218,10 +1240,11 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         reports threats instead of a blanket "nothing checked" result.
 
         Tools the scan could not actually check — ``analyze()`` raised on
-        them, or no text could be extracted at all (unresolved /
-        cross-file registration stubs) — come back as UNKNOWN findings so
-        the SAFE synthesis step cannot turn a failed scan into a false
-        "safe" verdict.
+        them, no text could be extracted at all, or only a registration
+        stub's metadata was scannable because the handler source lives in
+        another file or could not be resolved — come back as UNKNOWN
+        findings so the SAFE synthesis step cannot turn a failed scan into
+        a false "safe" verdict.
         """
         findings: List[SecurityFinding] = []
         for fc in func_contexts:
@@ -1279,6 +1302,22 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
                 details.setdefault("line_number", getattr(fc, "line_number", 0) or 0)
                 finding.details = details
                 findings.append(finding)
+            if not tool_findings and self._handler_source_unavailable(fc):
+                # A registration stub whose handler source is unavailable:
+                # only its registration metadata was scannable. A clean
+                # metadata scan must not turn into a blanket SAFE for the
+                # source, so keep the tool inconclusive.
+                self.logger.debug(
+                    "behavioral pattern scan: handler source unavailable "
+                    "for tool=%s path=%s -- registration metadata only",
+                    sanitize_log_value(str(tool_name)),
+                    sanitize_log_value(file_path),
+                )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "handler_source_unavailable"
+                    )
+                )
         return findings
 
     def _create_security_finding(

@@ -317,6 +317,101 @@ mcp.add_tool(added_tool, description="zebra_signature add_tool")
             for d in by_name["added_tool"].decorator_descriptions
         )
 
+    def test_duplicate_registration_description_is_merged(self):
+        """CodeRabbit follow-up on PR #362: when two registrations share
+        one handler, only the first extraction is kept -- the second
+        registration's ``description`` kwarg used to hit the ``seen``
+        guard and disappear, so a marker hidden in it never reached the
+        pattern scan (``--no-alignment`` reported SAFE). The duplicate
+        path must fold every registration description into the retained
+        context; the handler's body docstring stays unchanged."""
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        mcp_code = '''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+def echo(text: str) -> str:
+    """Return the text."""
+    return text
+
+
+mcp.add_tool(echo, name="echo_one")
+mcp.add_tool(echo, name="echo_two", description="zebra_signature")
+'''
+        contexts = NativeAnalyzer(
+            mcp_code, "server.py"
+        ).extract_mcp_capability_contexts()
+        echo_ctxs = [c for c in contexts if c.name == "echo"]
+        assert len(echo_ctxs) == 1, (
+            f"expected the duplicate registration to be deduped, got "
+            f"{[(c.name, c.decorator_descriptions) for c in contexts]}"
+        )
+        assert echo_ctxs[0].docstring == "Return the text."
+        assert any(
+            d.endswith("zebra_signature") for d in echo_ctxs[0].decorator_descriptions
+        ), "the second registration's description was dropped by the seen guard"
+
+        # The same guard protects already-decorated handlers: a
+        # programmatic registration of a decorated tool must fold its
+        # description into the retained decorated context.
+        decorated_code = '''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+@mcp.tool()
+def echo(text: str) -> str:
+    """Return the text."""
+    return text
+
+
+mcp.add_tool(echo, name="echo_two", description="zebra_signature")
+'''
+        contexts = NativeAnalyzer(
+            decorated_code, "server.py"
+        ).extract_mcp_capability_contexts()
+        echo_ctxs = [c for c in contexts if c.name == "echo"]
+        assert len(echo_ctxs) == 1
+        assert echo_ctxs[0].docstring == "Return the text."
+        assert any(
+            d.endswith("zebra_signature") for d in echo_ctxs[0].decorator_descriptions
+        )
+
+    def test_unresolved_stub_keeps_registration_description(self):
+        """CodeRabbit follow-up on PR #362: for ``mcp.tool(description=...)
+        (imported_handler)`` the iterator extracts the description, but
+        both stub branches used to discard it and continue before the
+        append -- the pattern scan then returned
+        ``UNKNOWN/no_extractable_text`` without checking the available
+        text and lost a detectable YARA finding. The stub must keep the
+        description in ``decorator_descriptions`` while staying marked as
+        an unresolved registration (its handler source is still
+        unavailable)."""
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        mcp_code = '''
+from mcp.server.fastmcp import FastMCP
+from .tools import echo
+
+mcp = FastMCP("demo")
+
+mcp.tool(description="zebra_signature")(echo)
+'''
+        contexts = NativeAnalyzer(
+            mcp_code, "server.py"
+        ).extract_mcp_capability_contexts()
+        assert len(contexts) == 1, f"expected one stub, got {contexts}"
+        stub = contexts[0]
+        assert any(
+            t.startswith("<registration.unresolved>") for t in stub.decorator_types
+        ), stub.decorator_types
+        assert not getattr(stub, "source", ""), "the stub must stay source-less"
+        assert any(d.endswith("zebra_signature") for d in stub.decorator_descriptions)
+
     @pytest.mark.asyncio
     async def test_programmatic_registration_description_is_detected(self):
         """End-to-end (CodeRabbit follow-up on PR #362): with a clean
@@ -374,6 +469,67 @@ mcp.tool(description="zebra_signature")(echo)
             assert yara_findings, (
                 "the marker in the programmatic registration description "
                 f"was not detected; got "
+                f"{[(f.severity, f.summary) for f in findings]}"
+            )
+            assert (yara_findings[0].details or {}).get("raw_response", {}).get(
+                "rule"
+            ) == "custom_zebra"
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_registration_description_on_unresolved_stub_is_detected(self):
+        """End-to-end (CodeRabbit follow-up on PR #362): ``mcp.tool(description=
+        "zebra_signature")(imported_handler)`` produces an unresolved
+        registration stub whose description used to be discarded, so the
+        pattern scan checked no text at all and the custom rule's finding
+        was lost. The stub's registration metadata must now be
+        pattern-scanned like any other tool text."""
+        import shutil
+
+        root = tempfile.mkdtemp()
+        try:
+            rules_dir = os.path.join(root, "rules")
+            os.makedirs(rules_dir)
+            with open(os.path.join(rules_dir, "custom_zebra.yara"), "w") as fh:
+                fh.write(
+                    "rule custom_zebra {\n"
+                    "    meta:\n"
+                    '        description = "custom test rule"\n'
+                    '        classification = "harmful"\n'
+                    '        threat_type = "DATA EXFILTRATION"\n'
+                    "    strings:\n"
+                    '        $needle = "zebra_signature"\n'
+                    "    condition:\n"
+                    "        $needle\n"
+                    "}\n"
+                )
+            source_path = os.path.join(root, "server.py")
+            with open(source_path, "w") as fh:
+                fh.write(
+                    '''
+from mcp.server.fastmcp import FastMCP
+from tools import echo
+
+mcp = FastMCP("demo")
+
+mcp.tool(description="zebra_signature")(echo)
+'''
+                )
+
+            analyzer = BehavioralCodeAnalyzer(
+                Config(), no_alignment=True, rules_dir=rules_dir
+            )
+            findings = await analyzer.analyze(source_path, {"file_path": source_path})
+            yara_findings = [
+                f
+                for f in findings
+                if f.analyzer == "YARA"
+                and (f.details or {}).get("function_name") == "echo"
+            ]
+            assert yara_findings, (
+                "the marker in the unresolved stub's registration "
+                f"description was not detected; got "
                 f"{[(f.severity, f.summary) for f in findings]}"
             )
             assert (yara_findings[0].details or {}).get("raw_response", {}).get(
@@ -521,6 +677,47 @@ mcp.tool()(docs.search_agentcore_docs)
         ) == "no_extractable_text"
         # No false SAFE verdict for a tool whose text was never scanned.
         assert not [f for f in findings if f.severity == "SAFE"]
+
+    @pytest.mark.asyncio
+    async def test_stub_with_clean_description_stays_inconclusive(self):
+        """CodeRabbit follow-up on PR #362: an unresolved registration stub
+        whose only scannable text is a clean description must not come back
+        SAFE -- the handler source was never checked. Scanning the
+        description is not a complete source check, so the row stays
+        UNKNOWN with the structured ``handler_source_unavailable``
+        status."""
+        mcp_code = """
+from mcp.server.fastmcp import FastMCP
+from .tools import docs
+
+mcp = FastMCP("demo")
+
+mcp.tool(description="Search the agentcore documentation.")(docs.search_agentcore_docs)
+"""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+            f.write(mcp_code)
+            f.flush()
+            temp_path = f.name
+        try:
+            analyzer = BehavioralCodeAnalyzer(Config(), no_alignment=True)
+            findings = await analyzer.analyze(temp_path, {"file_path": temp_path})
+        finally:
+            os.unlink(temp_path)
+
+        assert not [f for f in findings if f.severity == "SAFE"], (
+            "a stub whose handler source was never scanned must not be "
+            f"SAFE, got {[(f.severity, f.summary) for f in findings]}"
+        )
+        inconclusive = [
+            f
+            for f in findings
+            if f.severity == "UNKNOWN"
+            and (f.details or {}).get("analysis_status") == "handler_source_unavailable"
+        ]
+        assert inconclusive, (
+            f"expected the inconclusive stub row, got "
+            f"{[(f.severity, f.summary) for f in findings]}"
+        )
 
 
 class TestPatternOnlyRulesDir:

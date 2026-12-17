@@ -318,6 +318,63 @@ class TestAlignmentPromptBuilderBatchBudget:
         prompt = builder.wrap_batch_prompt([first, second], body)
         assert "analysis evidence truncated" not in prompt
 
+    def test_source_budgeted_against_hard_cap_not_analysis_budget(self, monkeypatch):
+        """CodeRabbit follow-up on PR #362: ``wrap_batch_prompt`` reserves
+        the body's full length and truncates the template down to its
+        policy-preserving floor, so the body may grow to the hard cap even
+        when it overflows the default analysis budget. Budgeting source
+        against that budget instead clamped the pool to zero as soon as
+        the reduced metadata reached it -- every source block was dropped
+        even though the wrapped prompt had ~54 KB to spare. A short source
+        whose block framing + truncation marker did not fit the tiny
+        per-tool share was dropped the same way."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+
+        # Case 1: reduced metadata alone reaches the analysis budget.
+        first = self._make_context(
+            "tool_one",
+            "d" * 600,
+            source="def tool_one(text: str) -> str:\n    return text\n",
+        )
+        second = self._make_context(
+            "tool_two",
+            "e" * 600,
+            source="def tool_two(text: str) -> str:\n    return text\n",
+        )
+        builder = AlignmentPromptBuilder()
+        body = builder.build_batch_analysis_content([first, second])
+        assert body.count("**Source Code:**") == 2, (
+            f"both sources must be budgeted against the hard cap, got "
+            f"{body.count('**Source Code:**')}"
+        )
+        assert "def tool_one(text: str) -> str:\n    return text\n" in body
+        assert "def tool_two(text: str) -> str:\n    return text\n" in body
+        prompt = builder.wrap_batch_prompt([first, second], body)
+        assert "=== FUNCTION 1 of 2 ===" in prompt
+        assert "=== FUNCTION 2 of 2 ===" in prompt
+        assert "analysis evidence truncated" not in prompt
+        assert "## Critical Guidelines" in prompt
+        assert len(prompt) <= 68_000
+
+        # Case 2: metadata fits the analysis budget, but the remaining
+        # share cannot hold the block framing + truncation marker.
+        short_source = (
+            "def tool_one(text: str) -> str:\n    " + "p" * 60 + "\n    return text\n"
+        )
+        only = self._make_context("tool_one", "d" * 100, source=short_source)
+        builder = AlignmentPromptBuilder()
+        body = builder.build_batch_analysis_content([only])
+        assert "**Source Code:**" in body
+        assert short_source in body
+        prompt = builder.wrap_batch_prompt([only], body)
+        assert "analysis evidence truncated" not in prompt
+        assert len(prompt) <= 68_000
+
     def test_source_block_format_unchanged_when_it_fits(self, monkeypatch):
         """With an ample budget the rendered source block keeps the exact
         format used before budgeting existed."""

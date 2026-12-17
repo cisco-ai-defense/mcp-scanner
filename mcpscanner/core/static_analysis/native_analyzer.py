@@ -1516,6 +1516,7 @@ class NativeAnalyzer:
         source_kind: str,
         handler_name_hint: Optional[str] = None,
         source_file: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> None:
         """Emit a stub ``FunctionContext`` for an unresolved handler.
 
@@ -1526,6 +1527,13 @@ class NativeAnalyzer:
         (``<registration>.unresolved.<kind>``) so consumers can
         distinguish stub contexts from real handlers that just happen to
         have empty bodies.
+
+        ``description`` is the registration call's ``description`` kwarg
+        when present: the tool metadata never appears in the (unavailable)
+        handler's source, so keeping it in the scan-text field lets the
+        behavioral ``--no-alignment`` pattern scan still detect threats
+        hidden in it. The stub stays source-less either way -- scanning
+        the description is not a complete source check.
         """
         name = registered_name or handler_name_hint or "<unresolved>"
         name = _effective_capability_name(registered_name, name, capability)
@@ -1556,6 +1564,8 @@ class NativeAnalyzer:
             # behavioral analyzer / LLM client can show the user where
             # the unresolved handler actually lives.
             ctx.source_file = str(source_file)
+        if description:
+            ctx.decorator_descriptions.append(description)
         out.append(ctx)
 
     # -------------------------------------------------------------------------
@@ -1673,7 +1683,12 @@ class NativeAnalyzer:
         class_methods = self._py_build_class_method_index(tree)
 
         contexts: List[FunctionContext] = []
-        seen: Set["tuple[Any, str]"] = set()
+        # Dedupe registry keyed by capability identity. Each seen key maps
+        # to the context retained for it (``None`` until extraction
+        # succeeds) so a later registration for the same handler can fold
+        # its registration description into the retained context instead
+        # of dropping it with the duplicate.
+        seen: Dict["tuple[Any, str]", Optional[FunctionContext]] = {}
 
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1691,7 +1706,7 @@ class NativeAnalyzer:
             cap_key = (node.lineno, cap_kind)
             if cap_key in seen:
                 continue
-            seen.add(cap_key)
+            seen[cap_key] = None
             try:
                 ctx = self._py_extract_function(node, module_imports)
             except Exception as e:
@@ -1709,6 +1724,7 @@ class NativeAnalyzer:
                     f"Python callee enrichment failed for {node.name!r}: {e}"
                 )
             contexts.append(ctx)
+            seen[cap_key] = ctx
 
         # Gap 8: programmatic registrations.
         # Covers both ``mcp.add_tool(fn)`` and the
@@ -1738,7 +1754,7 @@ class NativeAnalyzer:
                 stub_key = (("crossfile", cross_file_path, label), cap_kind)
                 if stub_key in seen:
                     continue
-                seen.add(stub_key)
+                seen[stub_key] = None
                 self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
@@ -1746,25 +1762,37 @@ class NativeAnalyzer:
                     source_kind="registration.cross_file",
                     handler_name_hint=label,
                     source_file=cross_file_path,
+                    description=registration_description,
                 )
                 continue
             if handler_node is None:
                 stub_key = (("unresolved", label), cap_kind)
                 if stub_key in seen:
                     continue
-                seen.add(stub_key)
+                seen[stub_key] = None
                 self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
                     registered_name=label,
                     source_kind="registration.unresolved",
                     handler_name_hint=label,
+                    description=registration_description,
                 )
                 continue
             cap_key = (handler_node.lineno, cap_kind)
             if cap_key in seen:
+                # Duplicate registration for a handler already extracted
+                # in this file (registered twice, or decorated AND added
+                # programmatically). The second extraction would be
+                # identical, but this registration's description may
+                # differ -- fold it into the retained context so the
+                # pattern scan still sees it. The handler's body
+                # docstring is left unchanged.
+                retained = seen.get(cap_key)
+                if retained is not None and registration_description:
+                    retained.decorator_descriptions.append(registration_description)
                 continue
-            seen.add(cap_key)
+            seen[cap_key] = None
             try:
                 ctx = self._py_extract_function(handler_node, module_imports)
             except Exception as e:
@@ -1794,6 +1822,7 @@ class NativeAnalyzer:
                     f"Python callee enrichment failed for {label!r}: {e}"
                 )
             contexts.append(ctx)
+            seen[cap_key] = ctx
 
         return contexts
 

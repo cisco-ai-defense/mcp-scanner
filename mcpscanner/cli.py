@@ -391,14 +391,22 @@ def _build_config(
 
 # Structured ``analysis_status`` values the behavioral analyzer records on
 # findings whose scan did NOT complete for that tool: ``errored`` (a failed
-# alignment check), ``pattern_scan_failed`` (the YARA rule evaluation raised)
-# and ``no_extractable_text`` (no scan text could be extracted, e.g. an
-# unresolved/cross-file registration stub). CLI filtering uses these to tell
-# scan failures apart from genuine UNKNOWN-severity matches — a valid custom
-# YARA rule whose ``threat_type`` is not in the mapping also comes back
-# UNKNOWN, but it is a detection, not a failed scan.
+# alignment check), ``pattern_scan_failed`` (the YARA rule evaluation raised),
+# ``no_extractable_text`` (no scan text could be extracted, e.g. an
+# unresolved/cross-file registration stub) and
+# ``handler_source_unavailable`` (only a registration stub's metadata was
+# scannable; the handler source itself lived in another file or could not
+# be resolved). CLI filtering uses these to tell scan failures apart from
+# genuine UNKNOWN-severity matches — a valid custom YARA rule whose
+# ``threat_type`` is not in the mapping also comes back UNKNOWN, but it is a
+# detection, not a failed scan.
 _BEHAVIORAL_INCONCLUSIVE_STATUSES = frozenset(
-    {"errored", "pattern_scan_failed", "no_extractable_text"}
+    {
+        "errored",
+        "pattern_scan_failed",
+        "no_extractable_text",
+        "handler_source_unavailable",
+    }
 )
 
 
@@ -2945,7 +2953,8 @@ async def main():
 
                 # Inconclusive rows: the scan did not complete for this tool
                 # (``errored`` alignment failure, or the pattern-only
-                # ``pattern_scan_failed`` / ``no_extractable_text`` statuses).
+                # ``pattern_scan_failed`` / ``no_extractable_text`` /
+                # ``handler_source_unavailable`` statuses).
                 # Alignment mode keeps its existing contract and drops them;
                 # pattern-only mode retains them with ``is_safe=None`` so
                 # ``--raw``/``--output`` show the incomplete tool and its

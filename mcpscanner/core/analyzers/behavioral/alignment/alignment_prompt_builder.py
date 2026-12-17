@@ -519,8 +519,13 @@ Parameter Flow Tracking:
         code is added: ``_assemble_prompt`` truncates the combined body to
         the analysis budget, so appending an early tool's (potentially long)
         source first would otherwise truncate later tools' blocks away
-        entirely. The per-tool source allowance is whatever budget remains
-        after all metadata, split evenly across the tools that have source.
+        entirely. The per-tool source allowance is whatever room remains
+        under the hard cap -- the largest body ``wrap_batch_prompt`` can
+        carry once the template is truncated down to its policy-preserving
+        floor -- after all metadata and the per-tool separators, split
+        evenly across the tools that have source. Budgeting against the
+        default analysis budget instead would give every tool zero source
+        room as soon as the reduced metadata reaches that budget.
         The complete source stays on ``FunctionContext`` for the YARA
         pattern scan -- only this prompt view is budgeted.
         """
@@ -541,6 +546,13 @@ Parameter Flow Tracking:
             for idx, func_context in enumerate(func_contexts)
         ]
         budget = self._batch_analysis_budget()
+        # The largest body ``wrap_batch_prompt`` can carry: it reserves the
+        # body's full length before truncating the template, so the body may
+        # grow to this policy-preserving cap even when it overflows the
+        # default analysis budget. Source budgeting (second pass) uses it so
+        # a tool whose metadata alone reaches the analysis budget still gets
+        # source room instead of dropping every source block.
+        hard_cap = self._batch_analysis_budget(required_chars=1 << 30)
         metadata_chars = len(header) + sum(len(block) for block in blocks)
         if metadata_chars > budget:
             blocks = [
@@ -557,7 +569,6 @@ Parameter Flow Tracking:
             # explicitly once the metadata exceeds even that maximum, so a
             # long first docstring or a large batch cannot make
             # ``_assemble_prompt`` silently cut later tools' blocks away.
-            hard_cap = self._batch_analysis_budget(required_chars=1 << 30)
             # Room for the per-tool newline separators appended below.
             target = hard_cap - total
             if metadata_chars > target:
@@ -589,11 +600,15 @@ Parameter Flow Tracking:
                     docstring_limit,
                 )
 
-        # Second pass: budget the source each tool may contribute.
+        # Second pass: budget the source each tool may contribute. Split
+        # against the hard cap (not the default analysis budget) minus the
+        # per-tool newline separators appended below: the body then stays
+        # within the cap that keeps the policy tail, and template examples
+        # above the tail are cut first by ``_truncate_template``.
         sources = [
             getattr(func_context, "source", "") or "" for func_context in func_contexts
         ]
-        pool = max(0, budget - metadata_chars)
+        pool = max(0, hard_cap - metadata_chars - total)
         indexed = [idx for idx, source in enumerate(sources) if source]
         allowances: Dict[int, int] = {}
         for position, idx in enumerate(indexed):
@@ -628,11 +643,11 @@ Parameter Flow Tracking:
         if truncated or omitted:
             self.logger.warning(
                 "batch prompt source budgeted functions=%d sources_truncated=%d "
-                "sources_omitted=%d budget=%d metadata_chars=%d",
+                "sources_omitted=%d hard_cap=%d metadata_chars=%d",
                 total,
                 truncated,
                 omitted,
-                budget,
+                hard_cap,
                 metadata_chars,
             )
 

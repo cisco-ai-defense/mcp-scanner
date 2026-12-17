@@ -78,9 +78,12 @@ What changes in the output:
   `analysis_status: "alignment_skipped"` in their finding details: the scan
   checked patterns, not docstring/behavior alignment.
 - Tools the pattern scan could not actually check — its rule evaluation
-  raised (`analysis_status: "pattern_scan_failed"`), or no text could be
+  raised (`analysis_status: "pattern_scan_failed"`), no text could be
   extracted for them at all, e.g. unresolved/cross-file registration stubs
-  (`analysis_status: "no_extractable_text"`) — come back `UNKNOWN` instead of
+  (`analysis_status: "no_extractable_text"`), or only a stub's registration
+  metadata was scannable because the handler source lives in another file
+  or could not be resolved (`analysis_status: "handler_source_unavailable"`)
+  — come back `UNKNOWN` instead of
   `SAFE`, and the scan exits non-zero unless another tool produced a threat
   verdict. An inconclusive tool is never reported as clean: its row stays
   visible in `--raw`/`--output` results with `is_safe: null` and status
