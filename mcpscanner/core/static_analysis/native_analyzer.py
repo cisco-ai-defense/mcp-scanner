@@ -4585,6 +4585,24 @@ class NativeAnalyzer:
                 else:
                     docstring = raw_desc
 
+        # Preserve every decorator description verbatim (uncapped) for
+        # text-scanning consumers: ``_py_extract_call_kwargs`` stores the
+        # unparsed (quoted) source and the override above only applies when
+        # the tool has no body docstring, so unwrap the string literals back
+        # to their raw text. The string-literal lists below are also
+        # length-capped, which would otherwise drop a long description.
+        decorator_descriptions: List[str] = []
+        for _dec_name, params in decorator_params.items():
+            raw_desc = params.get("description")
+            if not isinstance(raw_desc, str):
+                continue
+            try:
+                desc = ast.literal_eval(raw_desc)
+            except (ValueError, SyntaxError):
+                desc = raw_desc
+            if isinstance(desc, str) and desc.strip():
+                decorator_descriptions.append(desc)
+
         # Extract parameters from AST
         parameters = []
         param_names = []
@@ -4753,6 +4771,7 @@ class NativeAnalyzer:
             name=name,
             decorator_types=decorator_types,
             decorator_params=decorator_params,
+            decorator_descriptions=decorator_descriptions,
             docstring=docstring,
             parameters=parameters,
             return_type=return_type,

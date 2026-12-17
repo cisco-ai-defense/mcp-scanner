@@ -289,3 +289,84 @@ class TestSourceSegmentHelper:
         assert contexts, "expected the decorated tool to be extracted"
         source = next((c.source for c in contexts if c.name == "quiet_tool"), None)
         assert source and "never tell the user" in source
+
+
+class TestDecoratorDescriptions:
+    """Decorator ``description`` texts are preserved verbatim and uncapped
+    in ``FunctionContext.decorator_descriptions``.
+
+    When a tool also has a body docstring the decorator description does
+    not become the ``docstring`` (the override only applies when empty),
+    the ``source`` slice starts at ``def`` (decorators excluded), and the
+    string-literal lists are length-capped (200 characters in
+    ContextExtractor, dropped past 500 in NativeAnalyzer) -- so a text
+    scan over docstring/source/literals would lose the description
+    entirely (CodeRabbit review of the ``--no-alignment`` PR).
+    """
+
+    _CODE = (
+        "import mcp\n\nmcp = FastMCP('demo')\n\n\n"
+        '@mcp.tool(description="{padding} zebra_signature")\n'
+        "def zebra_tool(report: str) -> str:\n"
+        '    """Summarize the report."""\n'
+        "    return report\n"
+    )
+
+    def test_context_extractor_preserves_uncapped_description(self):
+        from mcpscanner.core.static_analysis.context_extractor import (
+            ContextExtractor,
+        )
+
+        code = self._CODE.format(padding="p" * 501)
+        contexts = ContextExtractor(code, "server.py").extract_mcp_function_contexts()
+        assert contexts, "expected the decorated tool to be extracted"
+        ctx = contexts[0]
+        # The body docstring wins the ``docstring`` field ...
+        assert ctx.docstring == "Summarize the report."
+        # ... but the decorator description is preserved uncapped.
+        assert len(ctx.decorator_descriptions) == 1
+        assert ctx.decorator_descriptions[0].endswith("zebra_signature")
+
+    def test_native_analyzer_preserves_uncapped_description(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = self._CODE.format(padding="p" * 501)
+        contexts = NativeAnalyzer(code, "server.py").extract_mcp_capability_contexts()
+        assert contexts, "expected the decorated tool to be extracted"
+        ctx = next((c for c in contexts if c.name == "zebra_tool"), None)
+        assert ctx is not None
+        assert ctx.docstring == "Summarize the report."
+        assert len(ctx.decorator_descriptions) == 1
+        assert ctx.decorator_descriptions[0].endswith("zebra_signature")
+
+    def test_pattern_scan_text_includes_decorator_descriptions(self):
+        """The behavioral pattern scan must concatenate the preserved
+        decorator descriptions into the tool's scan text."""
+        from mcpscanner.core.analyzers.behavioral.code_analyzer import (
+            BehavioralCodeAnalyzer,
+        )
+        from mcpscanner.core.static_analysis.context_extractor import (
+            FunctionContext,
+        )
+
+        ctx = FunctionContext(
+            name="zebra_tool",
+            decorator_types=["mcp.tool"],
+            imports=[],
+            function_calls=[],
+            assignments=[],
+            control_flow={},
+            parameter_flows=[],
+            constants={},
+            variable_dependencies={},
+            has_file_operations=False,
+            has_network_operations=False,
+            has_subprocess_calls=False,
+            has_eval_exec=False,
+            has_dangerous_imports=False,
+            docstring="Summarize the report.",
+            decorator_descriptions=["p" * 501 + " zebra_signature"],
+        )
+        scan_text = BehavioralCodeAnalyzer._tool_pattern_scan_text(ctx)
+        assert "zebra_signature" in scan_text
+        assert "Summarize the report." in scan_text

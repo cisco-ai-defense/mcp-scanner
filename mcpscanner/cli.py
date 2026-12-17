@@ -416,13 +416,28 @@ def _finding_threat_vuln_classification(finding: Any) -> Optional[str]:
 
 
 def _behavioral_findings_for_cli(func_findings: List[Any]) -> List[Any]:
-    """When a tool has both THREAT and VULNERABILITY rows, keep THREAT rows only."""
+    """When a tool has both THREAT and VULNERABILITY rows, keep THREAT rows only.
+
+    The VULNERABILITY filter is an alignment-mode contract (static-analysis
+    vulnerabilities must not hide prompt/behavior threats). YARA pattern-scan
+    findings are never filtered: a custom rule whose ``threat_type`` is not
+    mapped comes back UNKNOWN-severity with no classification, yet it is a
+    real detection -- dropping it behind another rule's THREAT row would
+    undercount the tool's matches (the shared YARA summary names every
+    matching rule).
+    """
+
+    def is_yara(finding: Any) -> bool:
+        return str(getattr(finding, "analyzer", "") or "").upper() == "YARA"
+
+    yara_rows = [f for f in func_findings if is_yara(f)]
+    alignment_rows = [f for f in func_findings if not is_yara(f)]
     threat_rows = [
-        f for f in func_findings if _finding_threat_vuln_classification(f) == "THREAT"
+        f for f in alignment_rows if _finding_threat_vuln_classification(f) == "THREAT"
     ]
     if threat_rows:
-        return threat_rows
-    return func_findings
+        return threat_rows + yara_rows
+    return alignment_rows + yara_rows
 
 
 def _infer_behavioral_threat_classification(
@@ -2874,15 +2889,23 @@ async def main():
                     conclusive_findings.append(f)
             errored_functions = sorted(errored_names)
             if analysis_scan_status(analyzer, conclusive_findings) == "error":
-                # Nothing conclusive was analysed at all.
-                print(
-                    "Scan Error: behavioral scan could not be completed "
-                    "reliably: analysis failed and no conclusive finding remains "
-                    "(see log); "
-                    "zero findings is not a safe verdict",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
+                # Nothing conclusive was analysed at all. In pattern-only
+                # mode the inconclusive rows are themselves reportable (the
+                # filter below retains them with ``is_safe=None`` and
+                # ``status="incomplete"``), so serialise them first and let
+                # the final exit-1 check report the failure after the output
+                # is written, per the retention contract in
+                # docs/behavioral-scanning.md. Only fail before building any
+                # output when there is nothing to report at all.
+                if not (no_alignment and findings):
+                    print(
+                        "Scan Error: behavioral scan could not be completed "
+                        "reliably: analysis failed and no conclusive finding remains "
+                        "(see log); "
+                        "zero findings is not a safe verdict",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
             # Build a result entry for every analyzed MCP tool — including
             # tools with no findings (is_safe=True). This ensures the scan
             # output enumerates ALL tools detected during the scan, not only

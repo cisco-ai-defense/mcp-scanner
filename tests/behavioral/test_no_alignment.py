@@ -219,6 +219,114 @@ def quiet_tool(text: str) -> str:
         native_source = next((c.source for c in native if c.name == "quiet_tool"), None)
         assert native_source and "never tell the user" in native_source
 
+    def test_python_extractors_preserve_decorator_descriptions(self):
+        """Both Python extractors must keep the decorator ``description``
+        verbatim and uncapped in ``decorator_descriptions``: when the tool
+        also has a body docstring the description does not become the
+        ``docstring``, the source slice starts at ``def`` (decorators
+        excluded), and the string-literal lists are length-capped (200
+        chars in ContextExtractor, dropped past 500 in NativeAnalyzer) —
+        a signature hidden past those caps would be invisible to the scan.
+        """
+        from mcpscanner.core.static_analysis.context_extractor import (
+            ContextExtractor,
+        )
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        padding = "p" * 501
+        mcp_code = f'''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+@mcp.tool(description="{padding} zebra_signature")
+def zebra_tool(report: str) -> str:
+    """Summarize the report."""
+    return report
+'''
+        contexts = ContextExtractor(
+            mcp_code, "server.py"
+        ).extract_mcp_function_contexts()
+        assert contexts, "expected the decorated tool to be extracted"
+        ctx = contexts[0]
+        # The body docstring wins the ``docstring`` field ...
+        assert ctx.docstring == "Summarize the report."
+        # ... but the decorator description is preserved uncapped.
+        assert len(ctx.decorator_descriptions) == 1
+        assert ctx.decorator_descriptions[0].endswith("zebra_signature")
+
+        native = NativeAnalyzer(mcp_code, "server.py").extract_mcp_capability_contexts()
+        assert native, "expected NativeAnalyzer to extract the tool"
+        nctx = next((c for c in native if c.name == "zebra_tool"), None)
+        assert nctx is not None
+        assert nctx.docstring == "Summarize the report."
+        assert len(nctx.decorator_descriptions) == 1
+        assert nctx.decorator_descriptions[0].endswith("zebra_signature")
+
+    @pytest.mark.asyncio
+    async def test_signature_in_long_decorator_description_is_detected(self):
+        """End-to-end: a custom rule matching text past the literal caps
+        of a decorator description (the tool has a body docstring, so the
+        description never becomes the ``docstring``) must still detect the
+        tool instead of synthesizing a false SAFE row."""
+        import shutil
+
+        root = tempfile.mkdtemp()
+        try:
+            rules_dir = os.path.join(root, "rules")
+            os.makedirs(rules_dir)
+            with open(os.path.join(rules_dir, "custom_zebra.yara"), "w") as fh:
+                fh.write(
+                    "rule custom_zebra {\n"
+                    "    meta:\n"
+                    '        description = "custom test rule"\n'
+                    '        classification = "harmful"\n'
+                    '        threat_type = "DATA EXFILTRATION"\n'
+                    "    strings:\n"
+                    '        $needle = "zebra_signature"\n'
+                    "    condition:\n"
+                    "        $needle\n"
+                    "}\n"
+                )
+            padding = "p" * 501
+            source_path = os.path.join(root, "server.py")
+            with open(source_path, "w") as fh:
+                fh.write(
+                    f'''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+@mcp.tool(description="{padding} zebra_signature")
+def zebra_tool(report: str) -> str:
+    """Summarize the report."""
+    return report
+'''
+                )
+
+            analyzer = BehavioralCodeAnalyzer(
+                Config(), no_alignment=True, rules_dir=rules_dir
+            )
+            findings = await analyzer.analyze(source_path, {"file_path": source_path})
+            yara_findings = [
+                f
+                for f in findings
+                if f.analyzer == "YARA"
+                and (f.details or {}).get("function_name") == "zebra_tool"
+            ]
+            assert yara_findings, (
+                "the signature past the literal caps in the decorator "
+                f"description was not detected; got "
+                f"{[(f.severity, f.summary) for f in findings]}"
+            )
+            assert (yara_findings[0].details or {}).get("raw_response", {}).get(
+                "rule"
+            ) == "custom_zebra"
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
 
 class TestPatternOnlyInconclusiveResults:
     """A tool the pattern scan could not check must come back UNKNOWN,
@@ -505,6 +613,88 @@ class TestResultBuilding:
         section = results[0]["findings"]["behavioral_analyzer"]
         assert "analysis_status" not in section
 
+    def test_unmapped_yara_match_survives_alongside_mapped_threat(self):
+        """Two custom rules match one tool: one mapped to HIGH (THREAT),
+        one unmapped (UNKNOWN severity, no classification). The alignment
+        THREAT/VULNERABILITY filter must not drop the unmapped match --
+        the shared YARA summary names both rules, so the row has to count
+        both (CodeRabbit follow-up on PR #362)."""
+        from mcpscanner.cli import _build_behavioral_results
+
+        summary = "Detected 2 threats: data exfiltration, custom zebra"
+        mapped = SecurityFinding(
+            severity="HIGH",
+            summary=summary,
+            analyzer="YARA",
+            threat_category="SECURITY VIOLATION",
+            details={
+                "function_name": "leaky_note",
+                "source_file": "/src/server.py",
+                "raw_response": {"rule": "data_exfiltration"},
+            },
+        )
+        unmapped = SecurityFinding(
+            severity="UNKNOWN",
+            summary=summary,
+            analyzer="YARA",
+            threat_category="N/A",
+            details={
+                "function_name": "leaky_note",
+                "source_file": "/src/server.py",
+                "raw_response": {"rule": "custom_zebra"},
+            },
+        )
+        analyzer = SimpleNamespace(analyzed_functions=[])
+        results = _build_behavioral_results(
+            analyzer, [mapped, unmapped], "/src/server.py"
+        )
+
+        assert len(results) == 1
+        row = results[0]
+        assert row["is_safe"] is False
+        section = row["findings"]["yara_analyzer"]
+        assert section["severity"] == "HIGH"
+        assert section["total_findings"] == 2
+        assert section["threat_vulnerability_classification"] == "THREAT"
+
+    def test_alignment_vulnerability_rows_still_filtered(self):
+        """Regression: the THREAT-only filter still applies to alignment
+        findings -- a VULNERABILITY row must not survive next to a THREAT
+        row of the same tool."""
+        from mcpscanner.cli import _build_behavioral_results
+
+        threat = SecurityFinding(
+            severity="HIGH",
+            summary="Line 5: DATA EXFILTRATION - mismatch",
+            analyzer="Behavioral",
+            threat_category="DATA EXFILTRATION",
+            details={
+                "function_name": "leaky",
+                "source_file": "/src/server.py",
+                "threat_vulnerability_classification": "THREAT",
+            },
+        )
+        vulnerability = SecurityFinding(
+            severity="MEDIUM",
+            summary="Unvalidated input reaches a shell command",
+            analyzer="Behavioral",
+            threat_category="INPUT VALIDATION",
+            details={
+                "function_name": "leaky",
+                "source_file": "/src/server.py",
+                "threat_vulnerability_classification": "VULNERABILITY",
+            },
+        )
+        analyzer = SimpleNamespace(analyzed_functions=[])
+        results = _build_behavioral_results(
+            analyzer, [threat, vulnerability], "/src/server.py"
+        )
+
+        assert len(results) == 1
+        section = results[0]["findings"]["behavioral_analyzer"]
+        assert section["total_findings"] == 1
+        assert section["threat_names"] == ["DATA EXFILTRATION"]
+
 
 class TestNoAlignmentCli:
     """End-to-end: ``behavioral --no-alignment`` scans source without a key."""
@@ -783,5 +973,83 @@ mcp.tool()(docs.search_agentcore_docs)
             payload = json.loads(captured.out)
             assert any(row["is_safe"] is None for row in payload)
             assert "pattern scan failed" in captured.err
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_all_tools_failing_scan_serializes_rows_before_exit(
+        self, monkeypatch, capsys
+    ):
+        """When the YARA scan raises for EVERY tool, the inconclusive
+        ``pattern_scan_failed`` rows must still be serialized in the
+        ``--raw`` output before the exit-1 check (the retention contract
+        in docs/behavioral-scanning.md), and the error message must name
+        the failed stage and the tools -- not fail early with an empty,
+        clean-looking result."""
+        import shutil
+
+        root = tempfile.mkdtemp()
+        try:
+            source_path = os.path.join(root, "server.py")
+            self._write(
+                source_path,
+                """
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+@mcp.tool()
+def tool_one(city: str) -> str:
+    \"\"\"Gets the weather for a city.\"\"\"
+    return city
+
+
+@mcp.tool()
+def tool_two(text: str) -> str:
+    \"\"\"Echoes the input.\"\"\"
+    return text
+""",
+            )
+
+            from mcpscanner.cli import main
+            from mcpscanner.core.analyzers.yara_analyzer import YaraAnalyzer
+
+            async def always_raises(self, content, context=None):
+                raise UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogate")
+
+            monkeypatch.delenv("MCP_SCANNER_LLM_API_KEY", raising=False)
+            monkeypatch.delenv("MCP_SCANNER_LLM_MODEL", raising=False)
+
+            test_args = [
+                "mcp-scanner",
+                "behavioral",
+                source_path,
+                "--no-alignment",
+                "--raw",
+            ]
+            with patch.object(YaraAnalyzer, "analyze", always_raises):
+                with restore_mcpscanner_logging():
+                    with patch("sys.argv", test_args):
+                        with pytest.raises(SystemExit) as excinfo:
+                            await main()
+            assert excinfo.value.code == 1
+
+            captured = capsys.readouterr()
+            payload = json.loads(captured.out)
+            rows = {row["tool_name"]: row for row in payload}
+            assert set(rows) == {"tool_one", "tool_two"}
+            for row in rows.values():
+                assert row["is_safe"] is None
+                assert row["status"] == "incomplete"
+                statuses = {
+                    (section or {}).get("analysis_status")
+                    for section in row["findings"].values()
+                }
+                assert "pattern_scan_failed" in statuses
+            # The error names the pattern-scan stage and every failed tool.
+            assert "pattern scan failed for" in captured.err
+            assert "tool_one" in captured.err
+            assert "tool_two" in captured.err
         finally:
             shutil.rmtree(root, ignore_errors=True)

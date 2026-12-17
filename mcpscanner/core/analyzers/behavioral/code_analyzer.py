@@ -1142,14 +1142,28 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         the function ``source`` (comments and non-literal code included);
         ``docstring`` and ``string_literals`` are additional fragments that
         may carry text the raw source slice does not (e.g. a decorator
-        description overriding the docstring). Whatever the extractor
-        produced is what the pattern scan can see, so concatenate all of
-        it; YARA deduplicates matches per rule, so overlap is harmless.
+        description overriding the docstring). ``decorator_descriptions``
+        keeps every decorator description verbatim and uncapped: when the
+        tool also has a body docstring the description does not become the
+        ``docstring``, and the literal lists are length-capped, so without
+        it a signature hidden past the cap would be invisible to the scan.
+        Whatever the extractor produced is what the pattern scan can see, so
+        concatenate all of it; YARA deduplicates matches per rule, so
+        overlap is harmless.
         """
         parts: List[str] = []
         docstring = getattr(func_context, "docstring", None)
         if isinstance(docstring, str) and docstring.strip():
             parts.append(docstring)
+        decorator_descriptions = (
+            getattr(func_context, "decorator_descriptions", None) or []
+        )
+        if isinstance(decorator_descriptions, (list, tuple)):
+            parts.extend(
+                item
+                for item in decorator_descriptions
+                if isinstance(item, str) and item.strip()
+            )
         source = getattr(func_context, "source", None)
         if isinstance(source, str) and source.strip():
             parts.append(source)

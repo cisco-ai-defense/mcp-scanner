@@ -233,7 +233,7 @@ class TestAlignmentPromptBuilderBatchBudget:
     scan -- only the prompt view is budgeted."""
 
     @staticmethod
-    def _make_context(name, docstring, source=None):
+    def _make_context(name, docstring, source=None, parameters=None):
         from mcpscanner.core.static_analysis.context_extractor import (
             FunctionContext,
         )
@@ -254,7 +254,7 @@ class TestAlignmentPromptBuilderBatchBudget:
             has_eval_exec=False,
             has_dangerous_imports=False,
             docstring=docstring,
-            parameters=[],
+            parameters=parameters or [],
             source=source,
         )
 
@@ -338,3 +338,86 @@ class TestAlignmentPromptBuilderBatchBudget:
             "**Source Code:**\n```\ndef tool_one() -> str:\n    return 'hi'\n\n```\n"
             in body
         )
+
+    def test_oversized_metadata_keeps_every_tools_block(self, monkeypatch):
+        """CodeRabbit follow-up on PR #362: the reduced metadata can still
+        exceed the analysis budget -- with the default cap the shipped
+        template leaves only ~500 characters, and two tools with 200/180-
+        character docstrings plus one typed parameter each need ~858. The
+        template must be truncated further so ``_assemble_prompt`` keeps
+        every tool's block instead of silently cutting the second one
+        away."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        first = self._make_context(
+            "tool_one", "d" * 200, parameters=[{"name": "city", "type": "str"}]
+        )
+        second = self._make_context(
+            "tool_two", "e" * 180, parameters=[{"name": "text", "type": "str"}]
+        )
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([first, second])
+        assert "=== FUNCTION 1 of 2 ===" in prompt
+        assert "=== FUNCTION 2 of 2 ===" in prompt
+        assert "tool_one" in prompt
+        assert "tool_two" in prompt
+        # Both docstrings survive in full (the template gave up room, the
+        # metadata was not cut).
+        assert "d" * 200 in prompt
+        assert "e" * 180 in prompt
+        assert "analysis evidence truncated" not in prompt
+        assert len(prompt) <= 68_000
+
+    def test_default_batch_of_five_tools_keeps_every_block(self, monkeypatch):
+        """The same overflow with a default batch of five tools: every
+        tool's name, docstring and parameters must stay in the prompt."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        contexts = [
+            self._make_context(
+                f"tool_{i}",
+                f"Does something useful number {i} for the user. " * 3,
+                source=f"def tool_{i}(x: str) -> str:\n    return x\n",
+                parameters=[{"name": "x", "type": "str"}],
+            )
+            for i in range(5)
+        ]
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt(contexts)
+        for i in range(5):
+            assert f"=== FUNCTION {i + 1} of 5 ===" in prompt
+            assert f"tool_{i}" in prompt
+            assert f"number {i}" in prompt
+        assert "analysis evidence truncated" not in prompt
+        assert len(prompt) <= 68_000
+
+    def test_single_oversized_docstring_is_capped_not_dropped(self, monkeypatch):
+        """A single tool whose docstring exceeds even the maximum analysis
+        space (the template truncated down to its suffix floor) must come
+        back with its docstring explicitly capped: the block survives with
+        a truncation marker instead of the tool being silently removed."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        huge = "z" * 100_000 + "zebra_signature"
+        only = self._make_context("tool_one", huge)
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([only])
+        assert "=== FUNCTION 1 of 1 ===" in prompt
+        assert "(docstring truncated)" in prompt
+        # The cap cut the docstring: the tail signature is gone, but the
+        # tool's block is still present rather than silently dropped.
+        assert "zebra_signature" not in prompt
+        assert "analysis evidence truncated" not in prompt
+        assert len(prompt) <= 68_000

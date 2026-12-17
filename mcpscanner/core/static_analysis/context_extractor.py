@@ -106,6 +106,12 @@ class FunctionContext:
     decorator_params: Dict[str, Dict[str, Any]] = field(
         default_factory=dict
     )  # Decorator parameters (name, description, tags, meta)
+    # Uncapped decorator ``description`` texts, preserved verbatim for
+    # consumers that scan the tool text: the decorator-description override
+    # only applies when the tool has no body docstring, and the
+    # string-literal lists are length-capped, so a long decorator
+    # description would otherwise be invisible to pattern scans.
+    decorator_descriptions: List[str] = field(default_factory=list)
     docstring: Optional[str] = None
     parameters: List[Dict[str, Any]] = field(default_factory=list)
     return_type: Optional[str] = None
@@ -405,6 +411,18 @@ class ContextExtractor:
                     "description"
                 ]  # Use decorator description if no docstring
 
+        # Preserve every decorator description verbatim (uncapped) for
+        # text-scanning consumers: when the tool also has a body docstring
+        # the override above does not apply, and ``_extract_string_literals``
+        # truncates literals, so the pattern scan would otherwise lose the
+        # decorator's description text entirely.
+        decorator_descriptions = [
+            params["description"]
+            for params in decorator_params.values()
+            if isinstance(params.get("description"), str)
+            and params["description"].strip()
+        ]
+
         # Code structure
         imports = self._extract_imports(node)
         function_calls = self._extract_function_calls(node)
@@ -452,6 +470,7 @@ class ContextExtractor:
             name=name,
             decorator_types=decorator_types,
             decorator_params=decorator_params,
+            decorator_descriptions=decorator_descriptions,
             docstring=docstring,
             parameters=parameters,
             return_type=return_type,
