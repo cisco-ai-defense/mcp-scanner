@@ -41,6 +41,14 @@ _ANALYSIS_TRUNCATION_SUFFIX = (
 _TEMPLATE_TRUNCATION_SUFFIX = (
     "\n\n... (alignment instructions truncated to fit model context budget)\n"
 )
+# Start of the template's compact policy tail: evidence interpretation,
+# the required output format, the critical guidelines and the final
+# analysis instruction. The shipped template is larger than the prompt
+# cap, so it must be truncated; when the anchor is present the tail is
+# preserved and the verbose threat examples above it are cut instead, so
+# the analysis policy survives the default cap (CodeRabbit review of PR
+# #362). Templates without the anchor fall back to tail truncation.
+_POLICY_TAIL_ANCHOR = "## Code Analysis Artifacts"
 _MIN_ANALYSIS_CHARS = 500
 # Newlines joining template, prefix, delimiter tags, and analysis body.
 _PROMPT_FRAME_CHARS = 5
@@ -545,10 +553,10 @@ Parameter Flow Tracking:
             # shipped template leaves only ``_MIN_ANALYSIS_CHARS`` for the
             # analysis body). ``wrap_batch_prompt`` then truncates the
             # template further so the body fits in full -- but only down to
-            # the template's suffix floor. Cap the docstrings explicitly
-            # once the metadata exceeds even that maximum, so a long first
-            # docstring or a large batch cannot make ``_assemble_prompt``
-            # silently cut later tools' blocks away.
+            # the template's policy-preserving floor. Cap the docstrings
+            # explicitly once the metadata exceeds even that maximum, so a
+            # long first docstring or a large batch cannot make
+            # ``_assemble_prompt`` silently cut later tools' blocks away.
             hard_cap = self._batch_analysis_budget(required_chars=1 << 30)
             # Room for the per-tool newline separators appended below.
             target = hard_cap - total
@@ -685,6 +693,19 @@ Parameter Flow Tracking:
             parts.append(f"**Security Flags:** {', '.join(security_flags)}\n")
         return "".join(parts)
 
+    @staticmethod
+    def _policy_tail(template: str) -> Optional[str]:
+        """The template's compact policy tail (from ``_POLICY_TAIL_ANCHOR``
+        to the end), or None when the template lacks the anchor.
+        ``_truncate_template`` preserves this tail when cutting an
+        oversized template; ``_batch_analysis_budget`` reserves room for
+        it so the hard cap budgets metadata against a policy-preserving
+        template size."""
+        anchor = template.rfind(_POLICY_TAIL_ANCHOR)
+        if anchor == -1:
+            return None
+        return template[anchor:]
+
     def _batch_analysis_budget(self, required_chars: int = 0) -> int:
         """The analysis-body budget ``_assemble_prompt`` will enforce for a
         batch prompt, computed ahead of time so
@@ -697,7 +718,9 @@ Parameter Flow Tracking:
         ``_MIN_ANALYSIS_CHARS``: an oversized batch truncates the template
         further so the full metadata body fits. Passing a huge value yields
         the hard cap -- the largest body that fits once the template is
-        truncated down to its suffix floor.
+        truncated down to its floor (the truncation suffix alone, or the
+        suffix plus the preserved policy tail when the template carries
+        the anchor).
         """
         max_total = MCPScannerConstants.ALIGNMENT_MAX_PROMPT_CHARS
         # Both delimiter tags have the same fixed length (random ids are
@@ -713,6 +736,16 @@ Parameter Flow Tracking:
         template = self._template
         if len(template) > max_template_len:
             template_used_len = max(len(_TEMPLATE_TRUNCATION_SUFFIX), max_template_len)
+            # ``_truncate_template`` keeps the policy tail whenever the
+            # remaining room fits it; reserve that floor as well so an
+            # oversized batch budgets its metadata against the smallest
+            # policy-preserving template instead of dropping the policy.
+            policy_tail = self._policy_tail(template)
+            if policy_tail is not None:
+                template_used_len = max(
+                    template_used_len,
+                    len(_TEMPLATE_TRUNCATION_SUFFIX) + len(policy_tail),
+                )
         else:
             template_used_len = len(template)
         return max(
@@ -761,6 +794,56 @@ Parameter Flow Tracking:
         analysis_content = self.build_batch_analysis_content(func_contexts)
         return self.wrap_batch_prompt(func_contexts, analysis_content)
 
+    def _truncate_template(
+        self,
+        template: str,
+        max_template_len: int,
+        log_label: str,
+        max_total: int,
+    ) -> str:
+        """Cut ``template`` down to ``max_template_len`` characters.
+
+        Cutting the tail (the previous behaviour) drops the compact
+        policy -- evidence interpretation, the required output format, the
+        critical guidelines and the final analysis instruction -- while
+        keeping the verbose per-threat examples. Instead, when the
+        template carries ``_POLICY_TAIL_ANCHOR``, the policy tail from the
+        anchor onwards is preserved and the middle (the examples) is cut,
+        so the policy and every tool's metadata block survive the default
+        cap. Templates without the anchor, or bodies large enough that the
+        tail itself does not fit, fall back to tail truncation.
+        """
+        policy_tail = self._policy_tail(template)
+        if policy_tail is not None:
+            head_budget = (
+                max_template_len - len(_TEMPLATE_TRUNCATION_SUFFIX) - len(policy_tail)
+            )
+            if head_budget >= 0:
+                # ``len(template) > max_template_len`` guarantees the head
+                # still needs cutting: head_budget + len(tail) + suffix is
+                # the most the prompt may spend on the template.
+                head = template[: len(template) - len(policy_tail)]
+                self.logger.warning(
+                    "prompt template truncated label=%s template_length=%d "
+                    "max_template=%d budget=%d policy_tail_chars=%d",
+                    log_label,
+                    len(template),
+                    max_template_len,
+                    max_total,
+                    len(policy_tail),
+                )
+                return head[:head_budget] + _TEMPLATE_TRUNCATION_SUFFIX + policy_tail
+        allow = max(0, max_template_len - len(_TEMPLATE_TRUNCATION_SUFFIX))
+        self.logger.warning(
+            "prompt template truncated label=%s template_length=%d "
+            "max_template=%d budget=%d",
+            log_label,
+            len(template),
+            max_template_len,
+            max_total,
+        )
+        return template[:allow] + _TEMPLATE_TRUNCATION_SUFFIX
+
     def _assemble_prompt(
         self,
         *,
@@ -793,15 +876,8 @@ Parameter Flow Tracking:
 
         template_used = template
         if len(template) > max_template_len:
-            allow = max(0, max_template_len - len(_TEMPLATE_TRUNCATION_SUFFIX))
-            template_used = template[:allow] + _TEMPLATE_TRUNCATION_SUFFIX
-            self.logger.warning(
-                "prompt template truncated label=%s template_length=%d "
-                "max_template=%d budget=%d",
-                log_label,
-                len(template),
-                max_template_len,
-                max_total,
+            template_used = self._truncate_template(
+                template, max_template_len, log_label, max_total
             )
 
         fixed_overhead = len(template_used) + frame_overhead

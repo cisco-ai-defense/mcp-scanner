@@ -1723,6 +1723,7 @@ class NativeAnalyzer:
             label,
             cap_kind,
             cross_file_path,
+            registration_description,
         ) in self._py_iter_programmatic_registrations(
             tree,
             functions_by_name=functions_by_name,
@@ -1773,6 +1774,13 @@ class NativeAnalyzer:
                 )
                 continue
             ctx.decorator_types.append(f"<registration>.{cap_kind}")
+            if registration_description:
+                # The registration kwargs carry tool metadata that never
+                # appears in the handler's source or decorators; keep it in
+                # the scan-text field so text consumers (the behavioral
+                # --no-alignment pattern scan) still see it. The handler's
+                # body docstring is left unchanged.
+                ctx.decorator_descriptions.append(registration_description)
             try:
                 self._py_enrich_capability_with_callees(
                     ctx,
@@ -2188,7 +2196,7 @@ class NativeAnalyzer:
         cross_file_analyzer: Any = None,
         import_target_map: Optional[Dict[str, List[str]]] = None,
     ) -> List[
-        "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str]]"
+        "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str], str]"
     ]:
         """Iterate programmatic / indirect MCP registration calls (Gap 8).
 
@@ -2208,8 +2216,8 @@ class NativeAnalyzer:
           ``read_resource``/``get_prompt``/etc.).
 
         Returns a list of
-        ``(handler_node_or_None, label, capability, cross_file_path_or_None)``
-        tuples.
+        ``(handler_node_or_None, label, capability, cross_file_path_or_None,
+        description)`` tuples.
 
         * ``handler_node`` non-None — local node, run dataflow on it.
         * ``handler_node`` None and ``cross_file_path`` non-None —
@@ -2219,12 +2227,18 @@ class NativeAnalyzer:
         * Both None — genuinely unresolved (lambda, factory call,
           dynamic attribute, etc.); callers emit a plain unresolved
           stub so downstream consumers still see a registration.
+        * ``description`` — the registration call's ``description`` kwarg
+          (``mcp.add_tool(fn, description="...")`` or
+          ``mcp.tool(description="...")(fn)``), unwrapped to raw text or
+          "" when absent. The metadata lives in the registration call,
+          never in the handler's own source or decorators, so callers
+          carry it into the context's scan-text fields.
         """
         functions_by_name = functions_by_name or {}
         class_methods = class_methods or {}
 
         out: List[
-            "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str]]"
+            "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str], str]"
         ] = []
 
         for call, enclosing_cls in self._py_walk_calls_with_class_context(
@@ -2232,6 +2246,7 @@ class NativeAnalyzer:
         ):
             kind: Optional[str] = None
             handler_expr: Optional[ast.expr] = None
+            registration_call: Optional[ast.Call] = None
 
             method = self._py_call_method_name(call)
             if (
@@ -2241,6 +2256,9 @@ class NativeAnalyzer:
             ):
                 kind = self._PY_PROGRAMMATIC_METHOD_TO_KIND[method]
                 handler_expr = call.args[0]
+                # ``mcp.add_tool(fn, description="...")`` — the tool
+                # metadata lives in the registration call's kwargs.
+                registration_call = call
             elif isinstance(call.func, ast.Call):
                 # ``<obj>.tool(name='x')(handler)`` — decorator factory
                 # applied to a function/method reference.
@@ -2254,6 +2272,9 @@ class NativeAnalyzer:
                         inner_method
                     ]
                     handler_expr = call.args[0]
+                    # ``mcp.tool(description="...")(handler)`` — the tool
+                    # metadata lives in the factory call's kwargs.
+                    registration_call = call.func
 
             if kind is None or handler_expr is None:
                 continue
@@ -2266,9 +2287,39 @@ class NativeAnalyzer:
                 cross_file_analyzer=cross_file_analyzer,
                 import_target_map=import_target_map,
             )
-            out.append((handler_node, label, kind, cross_file_path))
+            out.append(
+                (
+                    handler_node,
+                    label,
+                    kind,
+                    cross_file_path,
+                    self._py_registration_description(registration_call),
+                )
+            )
 
         return out
+
+    def _py_registration_description(self, call: Optional[ast.Call]) -> str:
+        """Unwrap the ``description`` kwarg of a registration call.
+
+        Programmatic registrations (``mcp.add_tool(fn, description="...")``
+        and ``mcp.tool(description="...")(fn)``) carry tool metadata that
+        never appears in the handler's own source or decorators, so a text
+        scan over the extracted context would miss it. Mirrors the
+        ``_py_extract_function`` decorator handling: string literals are
+        unwrapped with ``ast.literal_eval`` and anything else is kept as
+        raw (unparsed) text.
+        """
+        if call is None:
+            return ""
+        raw = self._py_extract_call_kwargs(call).get("description")
+        if not isinstance(raw, str) or not raw.strip():
+            return ""
+        try:
+            desc = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            desc = raw
+        return desc if isinstance(desc, str) and desc.strip() else ""
 
     def _py_call_method_name(self, call: ast.Call) -> Optional[str]:
         """Return the dotted-leaf method name of an ``ast.Call``."""

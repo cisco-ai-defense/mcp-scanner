@@ -401,9 +401,10 @@ class TestAlignmentPromptBuilderBatchBudget:
 
     def test_single_oversized_docstring_is_capped_not_dropped(self, monkeypatch):
         """A single tool whose docstring exceeds even the maximum analysis
-        space (the template truncated down to its suffix floor) must come
-        back with its docstring explicitly capped: the block survives with
-        a truncation marker instead of the tool being silently removed."""
+        space (the template truncated down to its policy-preserving floor)
+        must come back with its docstring explicitly capped: the block
+        survives with a truncation marker instead of the tool being
+        silently removed."""
         from mcpscanner.config.constants import MCPScannerConstants
         from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
             AlignmentPromptBuilder,
@@ -420,4 +421,48 @@ class TestAlignmentPromptBuilderBatchBudget:
         # tool's block is still present rather than silently dropped.
         assert "zebra_signature" not in prompt
         assert "analysis evidence truncated" not in prompt
+        # The metadata was budgeted against the policy-preserving floor:
+        # the compact policy tail survives alongside the capped block.
+        assert "## Critical Guidelines" in prompt
+        assert len(prompt) <= 68_000
+
+    def test_policy_tail_survives_default_cap(self, monkeypatch):
+        """CodeRabbit follow-up on PR #362: the shipped template is larger
+        than the default prompt cap, and tail truncation dropped the
+        compact policy (evidence interpretation, required output format,
+        critical guidelines, final instruction) while keeping the verbose
+        threat examples. The policy tail must now survive alongside every
+        tool's block -- the cut lands in the middle examples instead."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        first = self._make_context(
+            "tool_one",
+            "Returns a greeting.",
+            source="def tool_one() -> str:\n    return 'hi'\n",
+        )
+        second = self._make_context(
+            "tool_two",
+            "Echoes the input.",
+            source="def tool_two(text: str) -> str:\n    return text\n",
+        )
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([first, second])
+        # Every tool's block survives ...
+        assert "=== FUNCTION 1 of 2 ===" in prompt
+        assert "=== FUNCTION 2 of 2 ===" in prompt
+        assert "Echoes the input." in prompt
+        # ... and so does the compact policy tail.
+        assert "## Code Analysis Artifacts" in prompt
+        assert "## Required Output Format" in prompt
+        assert "## Critical Guidelines" in prompt
+        assert "**NOW ANALYZE THE FOLLOWING MCP ENTRY POINT:**" in prompt
+        # The cut landed in the verbose middle instead (an early threat
+        # section survives, a late one is truncated away).
+        assert "alignment instructions truncated" in prompt
+        assert "### 6. DATA EXFILTRATION" in prompt
+        assert "### 13. RESOURCE EXHAUSTION" not in prompt
         assert len(prompt) <= 68_000

@@ -264,6 +264,124 @@ def zebra_tool(report: str) -> str:
         assert len(nctx.decorator_descriptions) == 1
         assert nctx.decorator_descriptions[0].endswith("zebra_signature")
 
+    def test_programmatic_registration_descriptions_preserved(self):
+        """CodeRabbit follow-up on PR #362: ``mcp.tool(description=...)(fn)``
+        and ``mcp.add_tool(fn, description=...)`` carry the tool metadata in
+        the registration kwargs -- it never appears in the handler's own
+        source or decorators. The extractor must keep it in
+        ``decorator_descriptions`` (leaving the handler's body docstring
+        unchanged) so the pattern scan still sees it."""
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        mcp_code = '''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+def factory_tool(text: str) -> str:
+    """Return the text."""
+    return text
+
+
+def added_tool(text: str) -> str:
+    """Return the text."""
+    return text
+
+
+mcp.tool(description="zebra_signature factory")(factory_tool)
+mcp.add_tool(added_tool, description="zebra_signature add_tool")
+'''
+        contexts = NativeAnalyzer(
+            mcp_code, "server.py"
+        ).extract_mcp_capability_contexts()
+        by_name = {c.name: c for c in contexts}
+        assert "factory_tool" in by_name, (
+            f"expected the decorator-factory registration to be extracted, "
+            f"got {list(by_name)}"
+        )
+        assert "added_tool" in by_name, (
+            f"expected the add_tool registration to be extracted, "
+            f"got {list(by_name)}"
+        )
+        # The body docstrings are unchanged ...
+        assert by_name["factory_tool"].docstring == "Return the text."
+        assert by_name["added_tool"].docstring == "Return the text."
+        # ... but the registration descriptions are preserved.
+        assert any(
+            d.endswith("zebra_signature factory")
+            for d in by_name["factory_tool"].decorator_descriptions
+        )
+        assert any(
+            d.endswith("zebra_signature add_tool")
+            for d in by_name["added_tool"].decorator_descriptions
+        )
+
+    @pytest.mark.asyncio
+    async def test_programmatic_registration_description_is_detected(self):
+        """End-to-end (CodeRabbit follow-up on PR #362): with a clean
+        handler, ``mcp.tool(description="zebra_signature")(echo)`` used to
+        produce scan text without the marker -- the custom rule missed the
+        tool and ``--no-alignment`` reported SAFE. The registration
+        description must now be pattern-scanned like a decorator
+        description."""
+        import shutil
+
+        root = tempfile.mkdtemp()
+        try:
+            rules_dir = os.path.join(root, "rules")
+            os.makedirs(rules_dir)
+            with open(os.path.join(rules_dir, "custom_zebra.yara"), "w") as fh:
+                fh.write(
+                    "rule custom_zebra {\n"
+                    "    meta:\n"
+                    '        description = "custom test rule"\n'
+                    '        classification = "harmful"\n'
+                    '        threat_type = "DATA EXFILTRATION"\n'
+                    "    strings:\n"
+                    '        $needle = "zebra_signature"\n'
+                    "    condition:\n"
+                    "        $needle\n"
+                    "}\n"
+                )
+            source_path = os.path.join(root, "server.py")
+            with open(source_path, "w") as fh:
+                fh.write(
+                    '''
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+
+def echo(text: str) -> str:
+    return text
+
+
+mcp.tool(description="zebra_signature")(echo)
+'''
+                )
+
+            analyzer = BehavioralCodeAnalyzer(
+                Config(), no_alignment=True, rules_dir=rules_dir
+            )
+            findings = await analyzer.analyze(source_path, {"file_path": source_path})
+            yara_findings = [
+                f
+                for f in findings
+                if f.analyzer == "YARA"
+                and (f.details or {}).get("function_name") == "echo"
+            ]
+            assert yara_findings, (
+                "the marker in the programmatic registration description "
+                f"was not detected; got "
+                f"{[(f.severity, f.summary) for f in findings]}"
+            )
+            assert (yara_findings[0].details or {}).get("raw_response", {}).get(
+                "rule"
+            ) == "custom_zebra"
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
     @pytest.mark.asyncio
     async def test_signature_in_long_decorator_description_is_detected(self):
         """End-to-end: a custom rule matching text past the literal caps
