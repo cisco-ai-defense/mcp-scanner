@@ -33,8 +33,9 @@ rule code_execution{
         // Base64 decode for code obfuscation
         $code_obfuscation = /\b(base64\.(b64)?decode(bytes)?|(atob|btoa)\s*\(|Buffer\.from\s*\(|Convert\.FromBase64String|Base64::decode|uuencode|eval\s+(base64|\$|\`))/i
 
-        // Code Dumping (printf \x byte payloads, except \x1b, the ESC that starts ANSI colour codes)
-        $code_dumping = /(\b(xxd\s+-r|hexdump|echo\s+-e)\b|\bprintf\s+['"]?\\{1,2}x([02-9a-f][0-9a-f]|1[0-9ac-f]))/i
+        // Code Dumping. printf matches any \xNN byte in its argument except \x1b, the ESC
+        // that starts ANSI colour codes, so colour-only strings pass but ESC-led payloads don't.
+        $code_dumping = /(\b(xxd\s+-r|hexdump|echo\s+-e)\b|\bprintf\s+['"]?[^'"\s]{0,64}\\{1,2}x([02-9a-f][0-9a-f]|1[0-9ac-f]))/i
 
     condition:
 

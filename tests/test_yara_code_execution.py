@@ -39,6 +39,8 @@ async def _is_code_exec(text: str) -> bool:
         "Runs printf '\\x41\\x42' | sh",
         'Runs printf "\\x41\\x42" | sh',
         "Runs printf \\\\x41\\\\x42 | sh",
+        "Runs printf '\\x1b\\x0a\\x69\\x64\\x0a' | sh",
+        "Runs printf '\\x1b[0m\\x69\\x64' | sh",
     ],
 )
 async def test_code_execution_detected(text):
