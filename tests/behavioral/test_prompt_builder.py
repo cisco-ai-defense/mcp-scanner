@@ -483,6 +483,72 @@ class TestAlignmentPromptBuilderBatchBudget:
         assert "## Critical Guidelines" in prompt
         assert len(prompt) <= 68_000
 
+    def test_oversized_parameters_keep_every_tools_block(self, monkeypatch):
+        """CodeRabbit follow-up on PR #362: capping docstrings was not
+        enough -- the parameters JSON stayed uncapped, so a large
+        parameter list (or long type annotations) kept the reduced
+        metadata over the policy-preserving hard cap and
+        ``_assemble_prompt`` truncated the analysis, cutting later tools'
+        blocks away (with 400 parameters per tool the second block was
+        dropped entirely). Parameters must be truncated with a marker so
+        every tool's block survives."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+
+        def big_params(tag: str, count: int):
+            return [
+                {
+                    "name": f"{tag}_argument_{i}",
+                    "type": "str",
+                    "description": "a sufficiently verbose parameter description. "
+                    * 3,
+                }
+                for i in range(count)
+            ]
+
+        first = self._make_context(
+            "tool_one", "Returns a greeting.", parameters=big_params("one", 400)
+        )
+        second = self._make_context(
+            "tool_two", "Echoes the input.", parameters=big_params("two", 400)
+        )
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([first, second])
+        assert "=== FUNCTION 1 of 2 ===" in prompt
+        assert "=== FUNCTION 2 of 2 ===" in prompt
+        assert "tool_one" in prompt
+        assert "tool_two" in prompt
+        # The parameters were explicitly capped, not silently cut away.
+        assert "(parameters truncated)" in prompt
+        assert "analysis evidence truncated" not in prompt
+        # The compact policy tail survives alongside both capped blocks.
+        assert "## Critical Guidelines" in prompt
+        assert len(prompt) <= 68_000
+
+    def test_oversized_function_name_block_is_hard_cut(self, monkeypatch):
+        """Last resort for metadata that stays over the hard cap even
+        with docstrings and parameters fully truncated (here: a
+        pathological function name). Every block is hard-cut with a
+        marker so ``_assemble_prompt`` never removes a tool's block."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        only = self._make_context("n" * 100_000, "d" * 100_000)
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([only])
+        assert "=== FUNCTION 1 of 1 ===" in prompt
+        assert "(block truncated)" in prompt
+        assert "analysis evidence truncated" not in prompt
+        assert "## Critical Guidelines" in prompt
+        assert len(prompt) <= 68_000
+
     def test_policy_tail_survives_default_cap(self, monkeypatch):
         """CodeRabbit follow-up on PR #362: the shipped template is larger
         than the default prompt cap, and tail truncation dropped the
