@@ -1447,6 +1447,49 @@ def _static_scan_label(args: argparse.Namespace) -> str:
     return f"static:{','.join(files)}"
 
 
+_FAIL_ON_SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4}
+
+
+def _count_findings_at_or_above(results: Any, threshold: str) -> int:
+    """Count findings whose severity is at or above ``threshold``.
+
+    Tool and package results key findings by analyzer; prompt, resource and
+    instruction results list them. SAFE and UNKNOWN never count.
+    """
+    minimum = _FAIL_ON_SEVERITY_RANK[threshold]
+    count = 0
+    for result in results if isinstance(results, list) else []:
+        if not isinstance(result, dict):
+            continue
+        findings = result.get("findings")
+        if isinstance(findings, dict):
+            findings = findings.values()
+        elif not isinstance(findings, list):
+            continue
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            severity = finding.get("severity")
+            severity = str(getattr(severity, "value", severity) or "").lower()
+            if _FAIL_ON_SEVERITY_RANK.get(severity, 0) >= minimum:
+                count += 1
+    return count
+
+
+def _exit_if_fail_on_threshold_met(args: argparse.Namespace, results: Any) -> None:
+    threshold = getattr(args, "fail_on", None)
+    if not threshold:
+        return
+    count = _count_findings_at_or_above(results, threshold)
+    if count:
+        print(
+            f"Failing: {count} finding(s) at or above {threshold.upper()} "
+            "severity (--fail-on)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 async def main():
     """Main entry point for the script."""
     behavioral_incomplete_reasons: List[str] = []
@@ -2075,6 +2118,16 @@ async def main():
         help="Filter results by severity level (default: %(default)s)",
     )
     parser.add_argument(
+        "--fail-on",
+        choices=list(_FAIL_ON_SEVERITY_RANK),
+        default=None,
+        help=(
+            "Exit with status 1 after reporting if any finding is at or above "
+            "this severity (for CI gating). Default: exit status does not "
+            "depend on findings"
+        ),
+    )
+    parser.add_argument(
         "--hide-safe", action="store_true", help="Hide safe tools from output"
     )
     parser.add_argument(
@@ -2179,6 +2232,7 @@ async def main():
                 with open(args.output, "w", encoding="utf-8") as output_file:
                     output_file.write(rendered + "\n")
             print(rendered)
+            _exit_if_fail_on_threshold_met(args, [output])
             return
 
         # Handle static file scanning subcommand (matches 'prompts' and 'resources' pattern)
@@ -2451,6 +2505,9 @@ async def main():
                 if args.output:
                     _save_results(args.output, output, args.verbose)
                 print(json.dumps(output, indent=2))
+                _exit_if_fail_on_threshold_met(
+                    args, [r for rows in output.values() for r in rows]
+                )
                 return
             flattened = []
             for scan_results in results_by_cfg.values():
@@ -3173,6 +3230,9 @@ async def main():
                     if args.output:
                         _save_results(args.output, output, args.verbose)
                     print(json.dumps(output, indent=2))
+                    _exit_if_fail_on_threshold_met(
+                        args, [r for rows in output.values() for r in rows]
+                    )
                     return
                 flattened = []
                 for cfg_path, scan_results in results_by_cfg.items():
@@ -3282,18 +3342,21 @@ async def main():
                 display_prompt_results_table(results, server_label)
             else:
                 display_prompt_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
         elif hasattr(args, "cmd") and args.cmd == "resources":
             if args.format == "table":
                 display_resource_results_table(results, server_label)
             else:
                 display_resource_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
         elif hasattr(args, "cmd") and args.cmd == "instructions":
             if args.format == "table":
                 display_instructions_results_table(results, server_label)
             else:
                 display_instructions_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
 
         is_vuln_pkg_scan = hasattr(args, "cmd") and args.cmd == "vulnerable-package"
@@ -3413,6 +3476,8 @@ async def main():
             file=sys.stderr,
         )
         sys.exit(1)
+
+    _exit_if_fail_on_threshold_met(args, results)
 
 
 def cli_entry_point():
