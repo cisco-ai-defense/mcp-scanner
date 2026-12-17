@@ -723,7 +723,7 @@ class LLMAnalyzer(BaseAnalyzer):
 
         async def on_retry(exc: BaseException, attempt: int, delay: float) -> None:
             self.logger.warning(
-                "LLM API transient error, retrying in %.1fs " "(attempt %d/%d): %s",
+                "LLM API transient error, retrying in %.1fs (attempt %d/%d): %s",
                 delay,
                 attempt,
                 max_attempts,
