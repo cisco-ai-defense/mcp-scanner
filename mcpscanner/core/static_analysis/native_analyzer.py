@@ -48,7 +48,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional, Set, Tuple, Union
 
-from .context_extractor import FunctionContext
+from .context_extractor import (
+    FunctionContext,
+    node_source_segment,
+    split_parser_lines,
+)
 from .parser.python_parser import PythonParser
 from .dataflow.forward_analysis import ForwardDataflowAnalysis
 from .dataflow.treesitter_analysis import TreeSitterDataflowAnalysis
@@ -868,6 +872,10 @@ class NativeAnalyzer:
         self.source_bytes = source_code.encode("utf-8")
         self.file_path = Path(file_path)
         self.lines = source_code.split("\n")
+        # Cached parser-style line boundaries for ``node_source_segment``;
+        # ``ast.get_source_segment`` would re-split the whole module on
+        # every per-function call (quadratic for large files).
+        self._parser_lines = split_parser_lines(source_code)
         self.logger = logging.getLogger(__name__)
         self.language = self._detect_language()
         
@@ -4770,8 +4778,10 @@ class NativeAnalyzer:
             attribute_access=attribute_access,
             # Raw function source (comments and non-literal code included)
             # so text-scanning consumers see the complete function body,
-            # mirroring the Tree-sitter extractor.
-            source=ast.get_source_segment(self.source_code, node),
+            # mirroring the Tree-sitter extractor. Sliced from the cached
+            # parser line boundaries instead of re-splitting the whole
+            # module per function (``ast.get_source_segment``).
+            source=node_source_segment(self._parser_lines, node),
         )
 
     def _py_get_node_name(self, node: ast.expr) -> str:

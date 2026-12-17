@@ -389,6 +389,19 @@ def _build_config(
     return Config(**config_params)
 
 
+# Structured ``analysis_status`` values the behavioral analyzer records on
+# findings whose scan did NOT complete for that tool: ``errored`` (a failed
+# alignment check), ``pattern_scan_failed`` (the YARA rule evaluation raised)
+# and ``no_extractable_text`` (no scan text could be extracted, e.g. an
+# unresolved/cross-file registration stub). CLI filtering uses these to tell
+# scan failures apart from genuine UNKNOWN-severity matches — a valid custom
+# YARA rule whose ``threat_type`` is not in the mapping also comes back
+# UNKNOWN, but it is a detection, not a failed scan.
+_BEHAVIORAL_INCONCLUSIVE_STATUSES = frozenset(
+    {"errored", "pattern_scan_failed", "no_extractable_text"}
+)
+
+
 def _finding_threat_vuln_classification(finding: Any) -> Optional[str]:
     """Per-finding THREAT/VULNERABILITY label used for CLI output filtering."""
     details = finding.details or {}
@@ -2846,21 +2859,20 @@ async def main():
             # Functions whose alignment check errored come back as synthetic
             # UNKNOWN findings, which are not a verdict and are dropped from
             # the output below. Judge the scan on the remaining findings.
-            conclusive_findings = [
-                f
-                for f in findings
-                if (getattr(f, "severity", "") or "").upper() != "UNKNOWN"
-            ]
-            errored_functions = sorted(
-                {
-                    str(
-                        (getattr(f, "details", None) or {}).get("function_name")
-                        or "unknown"
-                    )
-                    for f in findings
-                    if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
-                }
-            )
+            # Failures are identified by the structured ``analysis_status``
+            # recorded on the inconclusive rows, not by UNKNOWN severity
+            # alone: a valid custom YARA rule whose ``threat_type`` is not in
+            # the mapping also matches with UNKNOWN severity, but it is a
+            # real detection and must stay conclusive.
+            conclusive_findings: List[Any] = []
+            errored_names = set()
+            for f in findings:
+                details = getattr(f, "details", None) or {}
+                if details.get("analysis_status") in _BEHAVIORAL_INCONCLUSIVE_STATUSES:
+                    errored_names.add(str(details.get("function_name") or "unknown"))
+                else:
+                    conclusive_findings.append(f)
+            errored_functions = sorted(errored_names)
             if analysis_scan_status(analyzer, conclusive_findings) == "error":
                 # Nothing conclusive was analysed at all.
                 print(
@@ -2889,14 +2901,14 @@ async def main():
                 # Check every analyzer section: in ``--no-alignment`` mode
                 # the row's classification sits under ``yara_analyzer``
                 # (YARA pattern-scan findings), not ``behavioral_analyzer``.
+                sections = [
+                    section or {} for section in result.get("findings", {}).values()
+                ]
                 classifications = [
                     str(
-                        (section or {}).get(
-                            "threat_vulnerability_classification"
-                        )
-                        or ""
+                        section.get("threat_vulnerability_classification") or ""
                     ).upper()
-                    for section in result.get("findings", {}).values()
+                    for section in sections
                 ]
                 classification = (
                     "THREAT"
@@ -2906,6 +2918,37 @@ async def main():
 
                 if classification == "THREAT":
                     filtered_results.append(result)
+                    continue
+
+                # Inconclusive rows: the scan did not complete for this tool
+                # (``errored`` alignment failure, or the pattern-only
+                # ``pattern_scan_failed`` / ``no_extractable_text`` statuses).
+                # Alignment mode keeps its existing contract and drops them;
+                # pattern-only mode retains them with ``is_safe=None`` so
+                # ``--raw``/``--output`` show the incomplete tool and its
+                # structured status instead of hiding it behind another
+                # tool's verdict.
+                row_statuses = {
+                    str(section.get("analysis_status") or "") for section in sections
+                }
+                if row_statuses & _BEHAVIORAL_INCONCLUSIVE_STATUSES:
+                    if no_alignment:
+                        retained = dict(result)
+                        retained["is_safe"] = None
+                        retained["status"] = "incomplete"
+                        filtered_results.append(retained)
+                    continue
+
+                # A genuine match whose taxonomy is unknown (e.g. a custom
+                # YARA rule without a mapped ``threat_type``) is still a
+                # detection: keep it so the match is reported instead of
+                # silently dropped.
+                if any(
+                    str(section.get("severity") or "").upper() == "UNKNOWN"
+                    and not section.get("analysis_status")
+                    for section in sections
+                ):
+                    filtered_results.append(result)
 
             results = filtered_results
 
@@ -2913,8 +2956,9 @@ async def main():
             # above drops VULNERABILITY rows, so they must not hide a failed
             # alignment call. With no unsafe row left, report the completed
             # tools, then exit 1 after the output is written so CI does not
-            # read the scan as clean.
-            has_verdict = any(not result.get("is_safe", False) for result in results)
+            # read the scan as clean. Retained ``is_safe=None`` inconclusive
+            # rows are not verdicts and do not suppress that report.
+            has_verdict = any(result.get("is_safe") is False for result in results)
             # Failures that never produced an UNKNOWN row (an unreadable file,
             # an extraction crash, a skipped_error without a synthetic finding)
             # are only visible in the analyzer's tallies, so check those too.
@@ -2923,8 +2967,9 @@ async def main():
             )
             if had_analysis_failure and not has_verdict:
                 if errored_functions:
-                    # In ``--no-alignment`` mode the UNKNOWN rows come from
-                    # the YARA pattern scan, so name the stage that failed.
+                    # In ``--no-alignment`` mode the inconclusive rows come
+                    # from the YARA pattern scan, so name the stage that
+                    # failed.
                     check_label = "pattern scan" if no_alignment else "alignment check"
                     failed_scope = f"{check_label} failed for " + ", ".join(
                         errored_functions

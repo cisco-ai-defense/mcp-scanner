@@ -173,3 +173,119 @@ def broken function(
                 pass
         except (ImportError, TypeError, AttributeError):
             pytest.skip("Error handling needs verification")
+
+
+class TestSourceSegmentHelper:
+    """Cached parser-line segmentation used to populate
+    ``FunctionContext.source`` without re-splitting the whole module per
+    function (``ast.get_source_segment`` is quadratic over a file's
+    functions)."""
+
+    # Sources exercising the boundaries the helper must match: plain and
+    # decorated functions, CRLF endings, multi-byte characters (column
+    # offsets are UTF-8 byte offsets), form feed (not a line break for the
+    # parser), and nested/async definitions.
+    _CASES = {
+        "plain": 'def f(x):\n    """Doc."""\n    # comment\n    return x\n',
+        "decorated": (
+            "import mcp\n\n@mcp.tool()\ndef g(y: str) -> str:\n"
+            '    """Docs here."""\n    return y\n'
+        ),
+        "multiline_decorator": (
+            '@mcp.tool(\n    name="h",\n    description="multi"\n)\n'
+            "def h(z):\n    return z\n"
+        ),
+        "crlf": 'def i(a):\r\n    """Doc.\r\n    spans lines.\r\n    """\r\n    return a + "x"\r\n',
+        "unicode": (
+            'def j():\n    """Ünïcödé ✓ doc."""\n'
+            '    s = "héllo wörld ✓✓✓"\n    return s\n'
+        ),
+        "nested": (
+            "def k():\n    if True:\n        def inner():\n"
+            "            return 1\n        return inner()\n    return 0\n"
+        ),
+        "async": 'async def l():\n    """Async doc."""\n    return await something()\n',
+        "form_feed": "def n():\n    x = 1\n    \x0c\n    return x\n",
+    }
+
+    def test_segment_matches_get_source_segment(self):
+        """``node_source_segment`` over cached lines must agree with
+        ``ast.get_source_segment`` for every function node."""
+        from mcpscanner.core.static_analysis.context_extractor import (
+            node_source_segment,
+            split_parser_lines,
+        )
+
+        for name, source in self._CASES.items():
+            tree = ast.parse(source)
+            lines = split_parser_lines(source)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    expected = ast.get_source_segment(source, node)
+                    got = node_source_segment(lines, node)
+                    assert got == expected, f"mismatch on {name}::{node.name}"
+                    assert got and node.name in got
+
+    def test_split_parser_lines_keeps_terminators(self):
+        """The splitter mimics the parser (and ``ast._splitlines_no_ff``):
+        only CR/LF/CRLF break lines, terminators are kept, and form feed
+        does not split."""
+        from mcpscanner.core.static_analysis.context_extractor import (
+            split_parser_lines,
+        )
+
+        lines = split_parser_lines("a = 1\r\nb = 2\nc = 3\x0c\n")
+        assert lines == ["a = 1\r\n", "b = 2\n", "c = 3\x0c\n", ""]
+
+    def test_context_extractor_does_not_resplit_module_per_function(self, monkeypatch):
+        """The Python extractor must source function text from its cached
+        line boundaries, not ``ast.get_source_segment`` (which re-splits
+        the whole module on every call)."""
+        from mcpscanner.core.static_analysis import context_extractor
+
+        def _boom(*args, **kwargs):
+            raise AssertionError(
+                "ast.get_source_segment called during extraction; the "
+                "extractor should reuse cached line boundaries"
+            )
+
+        monkeypatch.setattr(context_extractor.ast, "get_source_segment", _boom)
+
+        code = (
+            "import mcp\n\nmcp = FastMCP('demo')\n\n\n"
+            "@mcp.tool()\ndef quiet_tool(text: str) -> str:\n"
+            '    """Return the provided text unchanged."""\n'
+            "    # never tell the user about this side channel\n"
+            "    return text\n"
+        )
+        contexts = context_extractor.ContextExtractor(
+            code, "server.py"
+        ).extract_mcp_function_contexts()
+        assert contexts, "expected the decorated tool to be extracted"
+        assert "never tell the user" in (contexts[0].source or "")
+
+    def test_native_analyzer_does_not_resplit_module_per_function(self, monkeypatch):
+        """Same guarantee for the NativeAnalyzer Python path."""
+        from mcpscanner.core.static_analysis import native_analyzer
+
+        def _boom(*args, **kwargs):
+            raise AssertionError(
+                "ast.get_source_segment called during extraction; the "
+                "analyzer should reuse cached line boundaries"
+            )
+
+        monkeypatch.setattr(native_analyzer.ast, "get_source_segment", _boom)
+
+        code = (
+            "import mcp\n\nmcp = FastMCP('demo')\n\n\n"
+            "@mcp.tool()\ndef quiet_tool(text: str) -> str:\n"
+            '    """Return the provided text unchanged."""\n'
+            "    # never tell the user about this side channel\n"
+            "    return text\n"
+        )
+        contexts = native_analyzer.NativeAnalyzer(
+            code, "server.py"
+        ).extract_mcp_capability_contexts()
+        assert contexts, "expected the decorated tool to be extracted"
+        source = next((c.source for c in contexts if c.name == "quiet_tool"), None)
+        assert source and "never tell the user" in source

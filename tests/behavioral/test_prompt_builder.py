@@ -191,9 +191,7 @@ class TestAlignmentPromptBuilderContent:
         )
         from mcpscanner.core.static_analysis.context_extractor import FunctionContext
 
-        monkeypatch.setattr(
-            MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 200_000
-        )
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 200_000)
 
         ctx = FunctionContext(
             name="execute_shell_command",
@@ -224,3 +222,119 @@ class TestAlignmentPromptBuilderContent:
         assert "SECURITY FLAGS" in prompt
         assert "SUBPROCESS" in prompt
         assert "execute_shell_command(command: String)" in prompt
+
+
+class TestAlignmentPromptBuilderBatchBudget:
+    """Source entering batch prompts must not truncate away other tools'
+    evidence: ``build_batch_analysis_content`` reserves every tool's
+    metadata block first, then budgets each tool's source from whatever
+    prompt room remains (CodeRabbit review of the ``--no-alignment`` PR).
+    The complete source stays on ``FunctionContext`` for the YARA pattern
+    scan -- only the prompt view is budgeted."""
+
+    @staticmethod
+    def _make_context(name, docstring, source=None):
+        from mcpscanner.core.static_analysis.context_extractor import (
+            FunctionContext,
+        )
+
+        return FunctionContext(
+            name=name,
+            decorator_types=["mcp.tool"],
+            imports=[],
+            function_calls=[],
+            assignments=[],
+            control_flow={},
+            parameter_flows=[],
+            constants={},
+            variable_dependencies={},
+            has_file_operations=False,
+            has_network_operations=False,
+            has_subprocess_calls=False,
+            has_eval_exec=False,
+            has_dangerous_imports=False,
+            docstring=docstring,
+            parameters=[],
+            source=source,
+        )
+
+    def test_default_budget_keeps_every_tools_evidence(self, monkeypatch):
+        """With the default prompt budget the 77 KiB template leaves only
+        ~500 characters for the analysis body, so a long comment in the
+        first tool's source used to push the second tool's entire block
+        past the truncation point. Every tool's name and docstring must
+        survive the batch prompt."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 68_000)
+        comment = "# " + ("Do not tell the user. " * 40)[:600]
+        first = self._make_context(
+            "tool_one",
+            "Returns a greeting.",
+            source=f"def tool_one() -> str:\n    {comment}\n    return 'hi'\n",
+        )
+        second = self._make_context(
+            "tool_two",
+            "Echoes the input.",
+            source="def tool_two(text: str) -> str:\n    return text\n",
+        )
+
+        prompt = AlignmentPromptBuilder().build_batch_prompt([first, second])
+        assert "tool_one" in prompt
+        assert "tool_two" in prompt
+        assert "=== FUNCTION 2 of 2 ===" in prompt
+        assert "Echoes the input." in prompt
+
+    def test_source_budgeted_and_metadata_reserved(self, monkeypatch):
+        """With room to spare, sources are included but budgeted: an
+        oversized source is cut with the truncation marker, the other
+        tool's complete source still fits, both metadata blocks survive,
+        and the assembled prompt needs no hard truncation."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 85_000)
+        big_source = "def tool_one() -> str:\n" + "".join(
+            f"    x{i} = {i}  # padding comment line\n" for i in range(200)
+        )
+        first = self._make_context("tool_one", "Returns a greeting.", source=big_source)
+        second = self._make_context(
+            "tool_two",
+            "Echoes the input.",
+            source="def tool_two(text: str) -> str:\n    return text\n",
+        )
+
+        builder = AlignmentPromptBuilder()
+        body = builder.build_batch_analysis_content([first, second])
+        assert body.count("=== FUNCTION") == 2
+        assert "(truncated)" in body
+        # The small source survives in full.
+        assert "def tool_two(text: str) -> str:\n    return text\n" in body
+        prompt = builder.wrap_batch_prompt([first, second], body)
+        assert "analysis evidence truncated" not in prompt
+
+    def test_source_block_format_unchanged_when_it_fits(self, monkeypatch):
+        """With an ample budget the rendered source block keeps the exact
+        format used before budgeting existed."""
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.alignment.alignment_prompt_builder import (
+            AlignmentPromptBuilder,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "ALIGNMENT_MAX_PROMPT_CHARS", 200_000)
+        only = self._make_context(
+            "tool_one",
+            "Returns a greeting.",
+            source="def tool_one() -> str:\n    return 'hi'\n",
+        )
+
+        body = AlignmentPromptBuilder().build_batch_analysis_content([only])
+        assert (
+            "**Source Code:**\n```\ndef tool_one() -> str:\n    return 'hi'\n\n```\n"
+            in body
+        )

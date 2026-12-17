@@ -32,6 +32,7 @@ Classes:
 import ast
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,6 +40,46 @@ from typing import Any, Dict, List, Optional
 from .parser.python_parser import PythonParser
 from .dataflow.constant_propagation import ConstantPropagationAnalysis
 from .dataflow.forward_analysis import ForwardDataflowAnalysis
+
+# Line splitting that mimics the Python parser (and therefore
+# ``ast._splitlines_no_ff``): only ``\r\n``, ``\n`` and ``\r`` end a line;
+# form feed and other characters do not. Line terminators are kept.
+_PARSER_LINE_PATTERN = re.compile(r"(.*?(?:\r\n|\n|\r|$))")
+
+
+def split_parser_lines(source: str) -> List[str]:
+    """Split ``source`` into lines the way the Python parser does.
+
+    ``ast.get_source_segment`` re-splits its whole source argument on
+    every call, which turns per-function extraction into quadratic work
+    for large modules. Splitting once per extractor and reusing the
+    boundaries (via :func:`node_source_segment`) keeps extraction linear.
+    """
+    return [match[0] for match in _PARSER_LINE_PATTERN.finditer(source)]
+
+
+def node_source_segment(lines: List[str], node: ast.AST) -> Optional[str]:
+    """Source segment for ``node`` from pre-split parser lines.
+
+    Equivalent to ``ast.get_source_segment(source, node)`` for a source
+    already split with :func:`split_parser_lines`. Column offsets are UTF-8
+    byte offsets (as recorded by the CPython parser), so segments are
+    sliced in the encoded lines.
+    """
+    end_lineno = getattr(node, "end_lineno", None)
+    end_col_offset = getattr(node, "end_col_offset", None)
+    if end_lineno is None or end_col_offset is None:
+        return None
+    lineno = node.lineno - 1
+    end_index = end_lineno - 1
+    if not (0 <= lineno < len(lines)) or not (0 <= end_index < len(lines)):
+        return None
+    col_offset = node.col_offset
+    if end_index == lineno:
+        return lines[lineno].encode("utf-8")[col_offset:end_col_offset].decode("utf-8")
+    first = lines[lineno].encode("utf-8")[col_offset:].decode("utf-8")
+    last = lines[end_index].encode("utf-8")[:end_col_offset].decode("utf-8")
+    return first + "".join(lines[lineno + 1 : end_index]) + last
 
 
 @dataclass
@@ -163,6 +204,10 @@ class ContextExtractor:
             subprocess_patterns: Custom subprocess patterns (default: DEFAULT_SUBPROCESS_PATTERNS)
         """
         self.source_code = source_code
+        # Cached parser-style line boundaries for ``node_source_segment``;
+        # ``ast.get_source_segment`` would re-split the whole module on
+        # every per-function call (quadratic for large files).
+        self._source_lines = split_parser_lines(source_code)
         self.file_path = Path(file_path)
         self.analyzer = PythonParser(self.file_path, source_code)
         self.const_prop = ConstantPropagationAnalysis(self.analyzer)
@@ -398,8 +443,10 @@ class ContextExtractor:
         # Raw function source (comments and non-literal code included), so
         # consumers that scan the tool text (e.g. the behavioral
         # ``--no-alignment`` YARA pattern scan) see the complete function
-        # instead of only the LLM-capped string-literal list.
-        source = ast.get_source_segment(self.source_code, node)
+        # instead of only the LLM-capped string-literal list. Sliced from
+        # the cached parser line boundaries instead of re-splitting the
+        # whole module per function (``ast.get_source_segment``).
+        source = node_source_segment(self._source_lines, node)
 
         return FunctionContext(
             name=name,

@@ -82,7 +82,15 @@ What changes in the output:
   extracted for them at all, e.g. unresolved/cross-file registration stubs
   (`analysis_status: "no_extractable_text"`) — come back `UNKNOWN` instead of
   `SAFE`, and the scan exits non-zero unless another tool produced a threat
-  verdict. An inconclusive tool is never reported as clean.
+  verdict. An inconclusive tool is never reported as clean: its row stays
+  visible in `--raw`/`--output` results with `is_safe: null` and status
+  `incomplete` (carrying the structured `analysis_status` above), even when
+  another tool in the same scan produced a threat.
+- A custom rule that matches without a mapped `threat_type` is still a real
+  detection: it is reported under `yara_analyzer` with `UNKNOWN` severity
+  (no failure status) and counts as the tool's verdict, so a scan whose only
+  result is such a match exits 0 with the match visible instead of failing
+  as "nothing conclusive".
 - The top-level `--rules-path` flag works here as well, so a custom YARA
   rules directory replaces the bundled ruleset for the pattern scan:
 
