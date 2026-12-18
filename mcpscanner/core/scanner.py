@@ -392,6 +392,10 @@ class Scanner:
         if hasattr(content, "text"):
             text = getattr(content, "text", None)
             return text if isinstance(text, str) else str(text or "")
+        resource = getattr(content, "resource", None)
+        resource_text = getattr(resource, "text", None)
+        if isinstance(resource_text, str):
+            return resource_text
         if isinstance(content, list):
             parts = [
                 Scanner._coerce_prompt_message_content(item)
