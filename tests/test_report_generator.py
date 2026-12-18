@@ -648,6 +648,38 @@ class TestResultsToJson:
 
         assert json_results[0]["findings"]["yara_analyzer"]["severity"] == "MEDIUM"
 
+    @pytest.mark.asyncio
+    async def test_results_to_json_keeps_unknown_severity(self):
+        """An analyzer whose only finding has no mapped severity (for example
+        a custom YARA rule) is UNKNOWN, not SAFE: the finding is real, so
+        --severity-filter unknown and the statistics must be able to see it."""
+        finding = SecurityFinding(
+            "UNKNOWN",
+            "Detected 1 threat: internal hostname leak",
+            "YARA",
+            "N/A",
+            {"threat_type": "unknown"},
+        )
+        result = ToolScanResult(
+            "custom_rule_tool", "Tool", "completed", ["YARA"], [finding]
+        )
+
+        json_results = await results_to_json([result])
+
+        yara = json_results[0]["findings"]["yara_analyzer"]
+        assert yara["severity"] == "UNKNOWN"
+        assert yara["total_findings"] == 1
+
+        report = ReportGenerator({"scan_results": json_results})
+        output = report.format_output(
+            OutputFormat.SUMMARY, severity_filter=SeverityFilter.UNKNOWN
+        )
+        assert "custom_rule_tool (tool) - UNKNOWN (1 findings)" in output
+
+        counts = report.get_statistics()["severity_counts"]
+        assert counts["UNKNOWN"] == 1
+        assert counts["SAFE"] == 0
+
 
 class TestReportGeneratorNegativeFlows:
     """Test negative flows and edge cases for ReportGenerator."""
@@ -1233,3 +1265,59 @@ def test_statistics_count_info_severity():
     assert counts["INFO"] == 1
     assert counts["SAFE"] == 1
     assert sum(counts.values()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "format_type,expected",
+    [
+        (OutputFormat.SUMMARY, "masked_tool (tool) - UNKNOWN (1 findings)"),
+        (OutputFormat.BY_TOOL, "masked_tool (UNKNOWN)"),
+        (OutputFormat.TABLE, "🟣 UNKNOWN"),
+    ],
+)
+async def test_clean_analyzer_does_not_mask_unknown_severity_finding(
+    format_type, expected
+):
+    """A second analyzer that ran clean must not turn another analyzer's
+    UNKNOWN-severity finding into an overall SAFE for the item."""
+    finding = SecurityFinding(
+        "UNKNOWN",
+        "Detected 1 threat: internal hostname leak",
+        "YARA",
+        "N/A",
+        {"threat_type": "unknown"},
+    )
+    result = ToolScanResult(
+        "masked_tool", "Tool", "completed", ["YARA", "READINESS"], [finding]
+    )
+
+    json_results = await results_to_json([result])
+    findings = json_results[0]["findings"]
+    assert findings["yara_analyzer"]["severity"] == "UNKNOWN"
+    assert findings["readiness_analyzer"]["severity"] == "SAFE"
+
+    output = ReportGenerator({"scan_results": json_results}).format_output(format_type)
+    row = next(line for line in output.splitlines() if "masked_tool" in line)
+
+    assert expected in row
+
+
+@pytest.mark.asyncio
+async def test_item_rollup_keeps_concrete_severity_over_unknown_finding():
+    """The shared rollup order still applies across analyzers: a concrete
+    severity from one analyzer displaces an UNKNOWN finding from another."""
+    findings = [
+        SecurityFinding("UNKNOWN", "Unmapped rule", "YARA", "N/A", {}),
+        SecurityFinding("LOW", "Missing timeout hint", "READINESS", "readiness", {}),
+    ]
+    result = ToolScanResult(
+        "mixed_tool", "Tool", "completed", ["YARA", "READINESS"], findings
+    )
+
+    json_results = await results_to_json([result])
+    output = ReportGenerator({"scan_results": json_results}).format_output(
+        OutputFormat.SUMMARY
+    )
+
+    assert "mixed_tool (tool) - LOW (2 findings)" in output

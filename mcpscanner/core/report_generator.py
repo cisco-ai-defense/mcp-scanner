@@ -29,6 +29,31 @@ from .models import OutputFormat, SeverityFilter
 from .result import analyzer_result_key, get_highest_severity
 
 
+def _rollup_item_severity(findings: Dict[str, Dict[str, Any]]) -> str:
+    """Roll up one scanned item's severity across its analyzer entries.
+
+    An analyzer that ran clean is listed as SAFE with zero findings. That says
+    nothing about what another analyzer found, so once any analyzer reports
+    findings those clean entries are left out. Otherwise a clean analyzer would
+    turn another analyzer's UNKNOWN-severity finding into SAFE.
+
+    Args:
+        findings: The item's ``findings`` mapping of analyzer key to analyzer data.
+
+    Returns:
+        str: The highest severity, as defined by ``get_highest_severity``.
+    """
+    entries = list(findings.values())
+    if any(entry.get("total_findings", 0) for entry in entries):
+        entries = [
+            entry
+            for entry in entries
+            if entry.get("total_findings", 0)
+            or entry.get("severity", "UNKNOWN") != "SAFE"
+        ]
+    return get_highest_severity([entry.get("severity", "UNKNOWN") for entry in entries])
+
+
 async def results_to_json(scan_results) -> List[Dict[str, Any]]:
     """Convert scan results to JSON format.
 
@@ -44,6 +69,7 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
     for result in scan_results:
         findings_by_analyzer: Dict[str, Dict[str, Any]] = {}
         summaries_by_analyzer: Dict[str, List[str]] = {}
+        severities_by_analyzer: Dict[str, List[str]] = {}
 
         # Initialize analyzers that completed with no findings as SAFE.
         if hasattr(result, "analyzers"):
@@ -84,9 +110,13 @@ async def results_to_json(scan_results) -> List[Dict[str, Any]]:
             if threat_type not in findings_by_analyzer[analyzer]["threat_names"]:
                 findings_by_analyzer[analyzer]["threat_names"].append(threat_type)
             # Roll up with the shared ordering so INFO findings are not reported
-            # as SAFE (the API response uses the same helper).
+            # as SAFE (the API response uses the same helper). Only this
+            # analyzer's findings take part: the "SAFE" placeholder means "no
+            # findings", and folding it in would report an UNKNOWN-severity
+            # finding as SAFE.
+            severities_by_analyzer.setdefault(analyzer, []).append(finding.severity)
             findings_by_analyzer[analyzer]["severity"] = get_highest_severity(
-                [findings_by_analyzer[analyzer]["severity"], finding.severity]
+                severities_by_analyzer[analyzer]
             )
 
             # Collect MCP Taxonomy from all findings
@@ -446,11 +476,7 @@ class ReportGenerator:
 
             findings = result.get("findings", {})
 
-            severities = [
-                analyzer_data.get("severity", "UNKNOWN")
-                for analyzer_data in findings.values()
-            ]
-            highest_severity = get_highest_severity(severities)
+            highest_severity = _rollup_item_severity(findings)
             if result.get("is_safe", True) is None:
                 highest_severity = "INCOMPLETE"
             total_findings = sum(
@@ -650,8 +676,7 @@ class ReportGenerator:
 
             # Get summary info
             total_findings = sum(f.get("total_findings", 0) for f in findings.values())
-            severities = [f.get("severity", "UNKNOWN") for f in findings.values()]
-            highest_severity = get_highest_severity(severities)
+            highest_severity = _rollup_item_severity(findings)
             if is_safe is None:
                 highest_severity = "INCOMPLETE"
 
@@ -940,10 +965,7 @@ class ReportGenerator:
             if is_safe is None:
                 overall_severity = "UNKNOWN"
             elif findings:
-                severities = [
-                    f.get("severity", "UNKNOWN") for f in findings.values()
-                ]
-                severity_text = get_highest_severity(severities)
+                severity_text = _rollup_item_severity(findings)
                 severity_emoji = severity_emojis.get(severity_text, "🟣")
                 overall_severity = f"{severity_emoji} {severity_text}"[:10]
             else:
