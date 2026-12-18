@@ -302,14 +302,27 @@ class LLMAnalyzer(BaseAnalyzer):
             if start_idx == -1:
                 raise ValueError("No JSON object found in LLM response")
 
-            # Find the matching closing brace
+            # Find the matching closing brace, ignoring braces inside JSON strings
             brace_count = 0
             end_idx = -1
+            in_string = False
+            escape = False
 
             for i in range(start_idx, len(response_content)):
-                if response_content[i] == "{":
+                ch = response_content[i]
+                if in_string:
+                    if escape:
+                        escape = False
+                    elif ch == "\\":
+                        escape = True
+                    elif ch == '"':
+                        in_string = False
+                    continue
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
                     brace_count += 1
-                elif response_content[i] == "}":
+                elif ch == "}":
                     brace_count -= 1
                     if brace_count == 0:
                         end_idx = i + 1

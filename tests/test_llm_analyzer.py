@@ -145,6 +145,32 @@ class TestLLMAnalyzer:
         assert len(result["threats_detected"]) == 1
         assert result["data_exfiltration_risk"]["present"] is True
 
+    @pytest.mark.parametrize(
+        "description,summary",
+        [
+            ("Found stray } in payload", "closing brace inside string"),
+            ("Template uses {unclosed", "opening brace inside string"),
+            ('Quoted \\"}\\" brace', 'escaped quote before brace'),
+            ('Trailing backslash \\\\', "escaped backslash before closing quote"),
+        ],
+    )
+    def test_parse_response_ignores_braces_in_strings(self, description, summary):
+        """Balanced-brace extraction ignores braces inside JSON string literals."""
+        config = Config(llm_provider_api_key="test-api-key")
+        analyzer = LLMAnalyzer(config)
+
+        response_content = (
+            "Here is my analysis:\n"
+            f'{{"is_malicious": true, "description": "{description}", '
+            f'"summary": "{summary}"}}\n'
+            "End of analysis."
+        )
+
+        result = analyzer._parse_response(response_content)
+
+        assert result["is_malicious"] is True
+        assert result["summary"] == summary
+
     def test_parse_response_invalid_json(self):
         """Test parsing invalid JSON response."""
         config = Config(llm_provider_api_key="test-api-key")
