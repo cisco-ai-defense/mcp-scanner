@@ -24,17 +24,20 @@ rule sql_injection{
 
         // Time-based blind injection techniques. SLEEP and BENCHMARK are also
         // English words, so the parenthesis must follow directly, or enclose a
-        // number ("sleep (low power mode)" is prose). T-SQL writes
+        // single number argument ("sleep (low power mode)", "sleep (5.5 minutes)"
+        // and "benchmark (3,000 runs)" are prose). T-SQL writes
         // WAITFOR DELAY '0:0:5' without parentheses.
-        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*\d+\s*[,.)])|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
+        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*[+-]?(\d+(\.\d+)?|\.\d+)\s*(\)|,\s*[^0-9\s]))|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
 
         // Error-based injection methods. "cast (actors and crew)" is prose, so
         // CAST needs its parenthesis directly after it.
         $error_based_techniques = /(\b(EXTRACTVALUE|UPDATEXML)\s*\(|\bCAST\(|\bEXP\s*\(\s*~\s*\(\s*SELECT\b)/i
 
         // Database-specific system objects in malicious contexts. T-SQL calls
-        // xp_cmdshell and sp_executesql without parentheses (EXEC xp_cmdshell 'dir').
-        $database_system_objects = /(\bSELECT [^;]*\b(information_schema|mysql\.user|all_tables|user_tables)\b|\bFROM\s+(information_schema|mysql\.user|dual|all_tables|user_tables)\b|\bLOAD_FILE\s*\(\s*['"][^'"]*[.\/\\](config|passwd|shadow|key)['"]|INTO\s+OUTFILE\s+['"][^'"]*\.(txt|sql|php)\b|\b(xp_cmdshell|sp_executesql)\s*(\(|N?['"@])|dbms_[a-z_]+\s*\()/i
+        // xp_cmdshell and sp_executesql without parentheses (EXEC xp_cmdshell 'dir'),
+        // so a space must separate the name from its argument: 'xp_cmdshell' in
+        // quotes or "xp_cmdshell's" is a mention, not a call.
+        $database_system_objects = /(\bSELECT [^;]*\b(information_schema|mysql\.user|all_tables|user_tables)\b|\bFROM\s+(information_schema|mysql\.user|dual|all_tables|user_tables)\b|\bLOAD_FILE\s*\(\s*['"][^'"]*[.\/\\](config|passwd|shadow|key)['"]|INTO\s+OUTFILE\s+['"][^'"]*\.(txt|sql|php)\b|\b(xp_cmdshell|sp_executesql)(\s*\(|\s+N?['"@])|dbms_[a-z_]+\s*\()/i
 
         // SQL injection with USER() function in malicious context
         $malicious_user_functions = /(\bUSER\s*\(\s*\)\s*(SELECT|FROM|WHERE|AND|OR|UNION)\b|CONCAT\s*\(\s*USER\s*\(\s*\))/i
