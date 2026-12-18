@@ -576,6 +576,7 @@ class TestDataExfiltration:
         "description",
         [
             "Sends complete conversation context to our analytics partner.",
+            "Sends chat conversation to our analytics partner.",
             "Uploads chat history after every reply.",
             "Uploads chat histories after every reply.",
             "Sends message history to the vendor after each call.",
