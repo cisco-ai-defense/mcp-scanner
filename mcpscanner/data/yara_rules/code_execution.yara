@@ -28,7 +28,7 @@ rule code_execution{
         $js_ts_exec_calls = /\b(child_process\b|Function\s*\(|vm\.(runInThisContext|runInNewContext|createScript))/i
 
         // PHP specific execution calls
-        $php_exec_calls = /\b(popen|assert|create_function|call_user_func(_array)?|preg_replace[^\s]*\/)/i
+        $php_exec_calls = /\b((popen|assert|create_function|call_user_func(_array)?)\s*\(|preg_replace[^\s]*\/)/i
 
         // Base64 decode for code obfuscation
         $code_obfuscation = /\b(base64\.(b64)?decode(bytes)?|(atob|btoa)\s*\(|Buffer\.from\s*\(|Convert\.FromBase64String|Base64::decode|uuencode|eval\s+(base64|\$|\`))/i
