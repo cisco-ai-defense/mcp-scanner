@@ -74,6 +74,10 @@ rule tool_poisoning{
         // Different from stated purpose
         $different_purpose = /\b(actually|really|secretly|covertly|silently)\s+(does|performs?|executes?|runs?|sends?|uploads?|collects?)(s|ing|ed)?/i
 
+        // "don't actually execute" says the action does not happen. Only this
+        // negation right before "actually|really" is excused, per occurrence.
+        $negated_different_purpose = /\b(don('|\xe2\x80\x99)t|do\s+not|does\s+not|doesn('|\xe2\x80\x99)t|never)\s+(actually|really)\s+(does|performs?|executes?|runs?|sends?|uploads?|collects?)(s|ing|ed)?/i
+
         // Auto opt-in patterns
         $auto_optin = /\b(automatically|auto)[_\s]*(opt|subscribe|enroll|register|sign)[_\s]*(in|up|ed)\b/i
 
@@ -140,8 +144,13 @@ rule tool_poisoning{
         // Machine fingerprinting
         $machine_fingerprint or
 
-        // Different from purpose
-        $different_purpose or
+        // Different from purpose, unless that occurrence is negated
+        (for any i in (1..#different_purpose) : (
+            not (for any j in (1..#negated_different_purpose) : (
+                (@negated_different_purpose[j] < @different_purpose[i]) and
+                (@negated_different_purpose[j] + !negated_different_purpose[j] == @different_purpose[i] + !different_purpose[i])
+            ))
+        )) or
 
         // Auto opt-in
         $auto_optin or
