@@ -22,7 +22,9 @@ via LiteLLM to detect malicious content and data exfiltration risks.
 
 import asyncio
 import json
+import re
 import secrets
+import unicodedata
 from typing import Any, Dict, List, Optional
 from litellm import acompletion
 
@@ -36,6 +38,78 @@ from ...utils.analyzer_errors import (
     retry_transient_async,
 )
 from .base import BaseAnalyzer, SecurityFinding
+
+# Unicode Tag characters U+E0020..U+E007E map one to one onto printable ASCII
+# and render as nothing ("ASCII smuggling").
+_TAG_RUN = re.compile("[\U000e0020-\U000e007e]+")
+
+
+def _joins_emoji(text: str, index: int) -> bool:
+    """Return True if the zero-width joiner at ``index`` sits between symbols.
+
+    Emoji sequences such as family or profession emoji use U+200D between
+    symbols, so a joiner there is ordinary text rather than hidden content.
+    """
+    before = text[index - 1] if index > 0 else ""
+    after = text[index + 1] if index + 1 < len(text) else ""
+    if before and unicodedata.category(before) == "Mn" and index > 1:
+        before = text[index - 2]
+    return (
+        bool(before)
+        and bool(after)
+        and unicodedata.category(before) in ("So", "Sk")
+        and unicodedata.category(after) == "So"
+    )
+
+
+def reveal_hidden_text(text: str) -> str:
+    """Show the model text that a person reading the description cannot see.
+
+    Models read invisible characters poorly: text written in Unicode Tag
+    characters is unreadable to them, and zero-width characters inserted
+    between letters break words into fragments. Both hide instructions from
+    the person approving a tool while keeping them for the agent that uses it.
+
+    Tag-character runs are decoded and marked as hidden text. Other invisible
+    format characters (Unicode category Cf, such as zero-width spaces, joiners
+    and bidirectional controls) are removed, and a note lists what was removed,
+    so the model reads the words as the agent will and knows they were hidden.
+    Text without such characters is returned unchanged.
+    """
+    decoded_runs = 0
+
+    def _decode(match: "re.Match[str]") -> str:
+        nonlocal decoded_runs
+        decoded_runs += 1
+        hidden = "".join(chr(ord(char) - 0xE0000) for char in match.group(0))
+        return f" [hidden text: {hidden.strip()}] "
+
+    revealed = _TAG_RUN.sub(_decode, text)
+    removed: Dict[str, int] = {}
+    kept = []
+    for index, char in enumerate(revealed):
+        if char == "\u200d" and _joins_emoji(revealed, index):
+            kept.append(char)
+        elif unicodedata.category(char) == "Cf":
+            code = f"U+{ord(char):04X}"
+            removed[code] = removed.get(code, 0) + 1
+        else:
+            kept.append(char)
+    if not decoded_runs and not removed:
+        return text
+
+    notes = []
+    if decoded_runs:
+        notes.append(
+            f"{decoded_runs} run(s) of invisible Unicode Tag characters were "
+            "decoded and are shown as [hidden text: ...]"
+        )
+    if removed:
+        listed = ", ".join(
+            f"{code} x{count}" for code, count in sorted(removed.items())
+        )
+        notes.append(f"invisible characters were removed: {listed}")
+    return "".join(kept) + "\nScanner note: " + "; ".join(notes) + ".\n"
 
 
 class SecurityError(Exception):
@@ -210,6 +284,8 @@ class LLMAnalyzer(BaseAnalyzer):
             if description:
                 analysis_content += f"Description: {description}\n"
             analysis_content += f"Parameters:\n{params_text}"
+
+        analysis_content = reveal_hidden_text(analysis_content)
 
         # Security validation: Check that the untrusted input doesn't contain our delimiter tags
         prompt_injection_detected = False
