@@ -113,6 +113,12 @@ _VARIATION_SELECTOR_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]{2,}")
 # a zero-width space instead of eight bits.
 _SNEAKY_BITS_RUN = re.compile("[\u2062\u2064\u200b]+")
 
+# Blank-looking letters and symbols that render like spaces but are not Unicode
+# whitespace (category Lo/So; NFKC only folds U+3164 and U+FFA0 to U+1160), so
+# regex \s rules miss words separated by them: Hangul fillers (U+115F, U+1160,
+# U+3164, U+FFA0) and Braille pattern blank (U+2800).
+_BLANK_LOOKALIKE_RUN = re.compile("[\u115f\u1160\u2800\u3164\uffa0]+")
+
 
 def _decoded_or_none(data: bytes) -> Optional[str]:
     """Return ``data`` as text if it is UTF-8 with something visible in it."""
@@ -311,15 +317,22 @@ def _matching_variants(
 
     When the content hides a message with variation-selector smuggling or
     Sneaky Bits, the same readings are made again with that message decoded,
-    since the hidden text can use the same tricks. They are added after the
-    others rather than replacing them, so the readings of the original content
-    stay exactly as before.
+    since the hidden text can use the same tricks. Blank-looking non-whitespace
+    characters (Hangul fillers and Braille pattern blank) are also given an
+    extra reading with runs collapsed to an ASCII space so regex ``\\s`` rules
+    still match words they separate. Extra readings are added after the others
+    rather than replacing them, so the readings of the original content stay
+    exactly as before.
     """
     variants = [content]
     sources = [content]
     decoded = _decode_invisible_smuggling(content)
     if decoded != content:
         sources.append(decoded)
+    for source in list(sources):
+        spaced = _BLANK_LOOKALIKE_RUN.sub(" ", source)
+        if spaced != source:
+            sources.append(spaced)
     candidates = []
     for source in sources:
         candidates.append(source)

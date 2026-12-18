@@ -610,15 +610,28 @@ If no findings are false positives, return `{{"false_positives": []}}`."""
                 except json.JSONDecodeError:
                     pass
 
-        # Strategy 3: walk balanced braces.
+        # Strategy 3: walk balanced braces, ignoring braces inside JSON strings.
         first_brace = response.find("{")
         if first_brace != -1:
             brace_count = 0
             end_idx = -1
+            in_string = False
+            escape = False
             for i in range(first_brace, len(response)):
-                if response[i] == "{":
+                ch = response[i]
+                if in_string:
+                    if escape:
+                        escape = False
+                    elif ch == "\\":
+                        escape = True
+                    elif ch == '"':
+                        in_string = False
+                    continue
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
                     brace_count += 1
-                elif response[i] == "}":
+                elif ch == "}":
                     brace_count -= 1
                     if brace_count == 0:
                         end_idx = i + 1

@@ -326,6 +326,26 @@ class TestExtractJsonFromResponse:
         result = self.analyzer._extract_json_from_response(raw)
         assert result["key"] == "value"
 
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "matched } in regex",
+            "matched { in regex",
+            'quoted \\"}\\" token',
+            'path ending with backslash \\\\',
+        ],
+    )
+    def test_json_embedded_in_text_ignores_braces_in_strings(self, reason):
+        """Strategy 3 brace walk ignores braces inside JSON string literals."""
+        raw = (
+            "Analysis follows: "
+            f'{{"false_positives": [{{"_index": 0, "false_positive_reason": "{reason}"}}]}}'
+            " end of analysis."
+        )
+        result = self.analyzer._extract_json_from_response(raw)
+        assert len(result["false_positives"]) == 1
+        assert result["false_positives"][0]["_index"] == 0
+
     def test_empty_response_raises(self):
         """Empty/whitespace-only response raises ValueError."""
         with pytest.raises(ValueError, match="Empty response"):
