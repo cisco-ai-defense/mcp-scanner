@@ -103,6 +103,24 @@ _CONFUSABLE_LETTERS = {
     "\u03a7": "X",
 }
 
+# Apostrophes that word processors, phones and language models write in place
+# of the ASCII one. Rules spell contractions with "'", so "don\u2019t" has to
+# be read as "don't".
+_TYPOGRAPHIC_APOSTROPHES = str.maketrans(
+    {
+        "\u2018": "'",  # left single quotation mark
+        "\u2019": "'",  # right single quotation mark
+        "\u201b": "'",  # single high-reversed-9 quotation mark
+        "\u02bc": "'",  # modifier letter apostrophe
+    }
+)
+
+
+def _fold_apostrophes(content: str) -> str:
+    """Return ``content`` with typographic apostrophes written as ASCII."""
+    return content.translate(_TYPOGRAPHIC_APOSTROPHES)
+
+
 # Two or more variation selectors in a row never occur in real text, since a
 # character takes at most one, but such a run can carry any bytes: U+FE00 to
 # U+FE0F for 0x00 to 0x0F and U+E0100 to U+E01EF for 0x10 to 0xFF.
@@ -314,6 +332,12 @@ def _matching_variants(
     since the hidden text can use the same tricks. They are added after the
     others rather than replacing them, so the readings of the original content
     stay exactly as before.
+
+    Each reading, the original text included, is also matched with
+    typographic apostrophes folded to ASCII, so "don\\u2019t" is read as
+    "don't". The unfolded reading is kept because an ASCII apostrophe ends a
+    quoted string in some rules, and folding alone would cut
+    "LOAD_FILE('/etc/a\\u2019.passwd')" short.
     """
     variants = [content]
     sources = [content]
@@ -337,8 +361,9 @@ def _matching_variants(
         if vocabulary:
             candidates.append(_merge_by_vocabulary(source, vocabulary))
     for candidate in candidates:
-        if candidate not in variants:
-            variants.append(candidate)
+        for reading in (candidate, _fold_apostrophes(candidate)):
+            if reading not in variants:
+                variants.append(reading)
     return variants
 
 
