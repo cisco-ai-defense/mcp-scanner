@@ -339,6 +339,15 @@ class ReportGenerator:
         severity_filter: SeverityFilter,
     ) -> Optional[Dict[str, Any]]:
         """Filter findings within a result based on analyzer and severity."""
+        if (
+            severity_filter == SeverityFilter.SAFE
+            and result.get("is_safe", True) is False
+        ):
+            # An item with a finding is not safe, however many of its other
+            # analyzers came back clean. Matching on those clean entries would
+            # list it as "SAFE (0 findings)".
+            return None
+
         findings = result.get("findings", {})
         filtered_findings = {}
 
