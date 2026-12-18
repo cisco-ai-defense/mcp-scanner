@@ -506,6 +506,19 @@ mcp-scanner --stats remote --server-url http://127.0.0.1:8001/sse
 mcp-scanner --format by_severity --severity-filter high --stats remote --server-url http://127.0.0.1:8001/sse
 ```
 
+### Failing CI on Findings
+By default, the exit status does not depend on findings. Use `--fail-on` to exit with status `1` after the report is printed (and saved with `--output`) when any finding is at or above a severity:
+
+```bash
+# Fail the job on HIGH findings
+mcp-scanner --analyzers yara --fail-on high static --tools tools.json
+
+# Fail on MEDIUM or HIGH findings
+mcp-scanner --fail-on medium remote --server-url http://127.0.0.1:8001/sse
+```
+
+Thresholds, lowest to highest: `info`, `low`, `medium`, `high`. `SAFE` and `UNKNOWN` never count. The threshold is checked against all results, independent of display filters such as `--severity-filter`, `--analyzer-filter`, and `--hide-safe`. Scan and configuration errors keep their existing non-zero exit statuses.
+
 ## Example Output
 
 ### Raw Format
