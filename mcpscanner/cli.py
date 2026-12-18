@@ -570,16 +570,20 @@ def _build_behavioral_results(
     return results
 
 
-async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str, Any]]:
+async def _run_behavioral_analyzer_on_source(
+    source_path: str,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run behavioral analyzer on source code and format results.
 
     Args:
         source_path: Path to Python file or directory to analyze
 
     Returns:
-        List of formatted result dictionaries containing every MCP tool the
-        analyzer visited, regardless of whether it produced a finding. Tools
-        with no behavioral mismatch are included with ``is_safe=True``.
+        A tuple of the formatted result dictionaries and the raw findings
+        grouped for ``--fail-on``. The formatted results contain every MCP
+        tool the analyzer visited, regardless of whether it produced a
+        finding. Tools with no behavioral mismatch are included with
+        ``is_safe=True``.
     """
     from mcpscanner.core.analyzers.behavioral import BehavioralCodeAnalyzer
 
@@ -588,7 +592,10 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
 
     findings = await analyzer.analyze(source_path, context={"file_path": source_path})
 
-    return _build_behavioral_results(analyzer, findings, source_path)
+    return (
+        _build_behavioral_results(analyzer, findings, source_path),
+        _behavioral_fail_on_results(findings, source_path),
+    )
 
 
 def _display_scan_error(
@@ -3276,7 +3283,9 @@ async def main():
             # Check if behavioral analyzer with source path
             if AnalyzerEnum.BEHAVIORAL in selected_analyzers and args.source_path:
                 # Run behavioral analyzer on source code
-                results = await _run_behavioral_analyzer_on_source(args.source_path)
+                results, fail_on_results = await _run_behavioral_analyzer_on_source(
+                    args.source_path
+                )
             else:
                 # Run the security scan against a server URL
                 if args.bearer_token:

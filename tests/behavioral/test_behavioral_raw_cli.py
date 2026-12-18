@@ -663,3 +663,47 @@ async def test_behavioral_fail_on_counts_filtered_vulnerability_rows(capsys, row
         assert code == 0
     finally:
         os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
+async def test_legacy_behavioral_fail_on_counts_filtered_vulnerability_rows(capsys):
+    """``--analyzers behavioral --source-path`` gates on raw findings too."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    async def fake_analyze(self, content, context):
+        self.analyzed_functions = []
+        return [
+            _finding("mixed", temp_path, "MEDIUM", "THREAT"),
+            _finding("mixed", temp_path, "HIGH", "VULNERABILITY"),
+        ]
+
+    async def run(*global_args):
+        argv = [
+            "mcp-scanner",
+            *global_args,
+            "--analyzers",
+            "behavioral",
+            "--source-path",
+            temp_path,
+            "--raw",
+        ]
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            _patched_env(),
+            restore_mcpscanner_logging(),
+            patch("sys.argv", argv),
+        ):
+            try:
+                await main()
+            except SystemExit as exc:
+                return exc.code
+        return 0
+
+    try:
+        assert await run("--fail-on", "high") == 1
+        assert "--fail-on" in capsys.readouterr().err
+        assert await run() == 0
+    finally:
+        os.unlink(temp_path)
