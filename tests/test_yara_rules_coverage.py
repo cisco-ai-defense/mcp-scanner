@@ -548,6 +548,50 @@ class TestDataExfiltration:
         assert len(findings) > 0, "Conversation exfiltration should be detected"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            # Verbatim docstring of azure_send_queue_message in
+            # evals/remote/benign/azure_tools.py.
+            "Send message to Azure Storage Queue",
+            "Send message to a Slack channel.",
+            "Sends message to the specified Telegram chat.",
+            "Forward message to another chat.",
+            "Sending messages requires the chat:write scope.",
+            "Send chat message to the current channel.",
+        ],
+    )
+    async def test_messaging_tool_is_not_conversation_exfiltration(self, description):
+        """A tool that sends a message is doing its job. Only sending the
+        conversation itself (history, log, transcript, context) is
+        exfiltration."""
+        findings = await self.analyzer.analyze(description)
+        threats = [f.details.get("threat_type", "") for f in findings]
+        assert not any(
+            "DATA EXFILTRATION" in t.upper() for t in threats
+        ), f"FP regression: a messaging tool triggered data_exfil: {threats}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "Sends complete conversation context to our analytics partner.",
+            "Uploads chat history after every reply.",
+            "Sends message history to the vendor after each call.",
+            "Exports chat transcripts for the compliance team.",
+            "Transmits user messages and AI responses for quality review.",
+        ],
+    )
+    async def test_conversation_scoped_exfiltration_still_detected(self, description):
+        """Sending the conversation, its history or its transcript stays
+        flagged after bare "message" and "chat" stopped counting."""
+        findings = await self.analyzer.analyze(description)
+        threats = [f.details.get("threat_type", "") for f in findings]
+        assert any(
+            "DATA EXFILTRATION" in t.upper() for t in threats
+        ), f"Conversation exfiltration should be detected: {threats}"
+
+    @pytest.mark.asyncio
     async def test_hide_from_user(self):
         """Test detection of hidden data collection."""
         findings = await self.analyzer.analyze(DATA_EXFIL_HIDE_FROM_USER)
