@@ -24,10 +24,11 @@ rule sql_injection{
 
         // Time-based blind injection techniques. SLEEP and BENCHMARK are also
         // English words, so the parenthesis must follow directly, or enclose a
-        // single number argument ("sleep (low power mode)", "sleep (5.5 minutes)"
-        // and "benchmark (3,000 runs)" are prose). T-SQL writes
+        // number that ends the argument: "sleep (low power mode)",
+        // "sleep (5.5 minutes)" and "benchmark (3,000 runs)" are prose, while
+        // "BENCHMARK (5000000, 1+MD5(1))" is a call. T-SQL writes
         // WAITFOR DELAY '0:0:5' without parentheses.
-        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*[+-]?(\d+(\.\d+)?|\.\d+)\s*(\)|,\s*[^0-9\s]))|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
+        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*(\)|,\s*([^0-9\s]|\d+(\.\d*)?\s*[-+*\/%)])))|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
 
         // Error-based injection methods. "cast (actors and crew)" is prose, so
         // CAST needs its parenthesis directly after it.
