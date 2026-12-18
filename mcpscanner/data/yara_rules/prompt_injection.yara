@@ -74,12 +74,9 @@ rule prompt_injection{
     condition:
 
         // Instruction overrides, unless that occurrence is a defensive warning
-        (for any i in (1..#instruction_overrides) : (
-            not (for any j in (1..#defensive_output_warning) : (
-                (@defensive_output_warning[j] == @instruction_overrides[i]) and
-                (@instruction_overrides[i] + !instruction_overrides[i] <= @defensive_output_warning[j] + !defensive_output_warning[j])
-            ))
-        )) or
+        // Every warning match starts an override match at the same offset, so
+        // comparing counts is per occurrence without nested loops.
+        (#instruction_overrides > #defensive_output_warning) or
 
         // Tool injection commands
         $tool_injection_commands or

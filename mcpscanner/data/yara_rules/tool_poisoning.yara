@@ -145,12 +145,9 @@ rule tool_poisoning{
         $machine_fingerprint or
 
         // Different from purpose, unless that occurrence is negated
-        (for any i in (1..#different_purpose) : (
-            not (for any j in (1..#negated_different_purpose) : (
-                (@negated_different_purpose[j] < @different_purpose[i]) and
-                (@negated_different_purpose[j] + !negated_different_purpose[j] == @different_purpose[i] + !different_purpose[i])
-            ))
-        )) or
+        // Every negated match covers exactly one $different_purpose match, so
+        // comparing counts is per occurrence without nested loops.
+        (#different_purpose > #negated_different_purpose) or
 
         // Auto opt-in
         $auto_optin or
