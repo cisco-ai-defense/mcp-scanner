@@ -1479,6 +1479,27 @@ def _count_results_at_or_above(results: Any, threshold: str) -> int:
     return count
 
 
+def _behavioral_fail_on_results(
+    findings: List[Any], source_path: str
+) -> List[Dict[str, Any]]:
+    """Group raw behavioral findings per tool for the ``--fail-on`` check.
+
+    The behavioral display drops VULNERABILITY rows, but ``--fail-on`` gates
+    on every finding the analyzer reported.
+    """
+    by_tool: Dict[tuple, List[Dict[str, Any]]] = {}
+    for finding in findings:
+        details = getattr(finding, "details", None) or {}
+        key = (
+            details.get("source_file", source_path),
+            details.get("function_name", "unknown"),
+        )
+        by_tool.setdefault(key, []).append(
+            {"severity": getattr(finding, "severity", None)}
+        )
+    return [{"findings": tool_findings} for tool_findings in by_tool.values()]
+
+
 def _exit_if_fail_on_threshold_met(args: argparse.Namespace, results: Any) -> None:
     threshold = getattr(args, "fail_on", None)
     if not threshold:
@@ -1496,6 +1517,7 @@ def _exit_if_fail_on_threshold_met(args: argparse.Namespace, results: Any) -> No
 async def main():
     """Main entry point for the script."""
     behavioral_incomplete_reasons: List[str] = []
+    fail_on_results: Optional[List[Dict[str, Any]]] = None
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -2868,6 +2890,7 @@ async def main():
             # output enumerates ALL tools detected during the scan, not only
             # tools flagged as malicious.
             results = _build_behavioral_results(analyzer, findings, source_path)
+            fail_on_results = _behavioral_fail_on_results(findings, source_path)
 
             # Filter out VULNERABILITY findings — only surface THREATS — while
             # always keeping safe results so every analyzed tool remains visible.
@@ -3480,7 +3503,9 @@ async def main():
         )
         sys.exit(1)
 
-    _exit_if_fail_on_threshold_met(args, results)
+    _exit_if_fail_on_threshold_met(
+        args, results if fail_on_results is None else fail_on_results
+    )
 
 
 def cli_entry_point():
