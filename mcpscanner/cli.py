@@ -1450,11 +1450,13 @@ def _static_scan_label(args: argparse.Namespace) -> str:
 _FAIL_ON_SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4}
 
 
-def _count_findings_at_or_above(results: Any, threshold: str) -> int:
-    """Count findings whose severity is at or above ``threshold``.
+def _count_results_at_or_above(results: Any, threshold: str) -> int:
+    """Count scanned items with a finding at or above ``threshold``.
 
-    Tool and package results key findings by analyzer; prompt, resource and
-    instruction results list them. SAFE and UNKNOWN never count.
+    Items are counted rather than findings because tool results aggregate
+    findings per analyzer. Tool and package results key findings by analyzer;
+    prompt, resource and instruction results list them. SAFE and UNKNOWN
+    never count.
     """
     minimum = _FAIL_ON_SEVERITY_RANK[threshold]
     count = 0
@@ -1473,6 +1475,7 @@ def _count_findings_at_or_above(results: Any, threshold: str) -> int:
             severity = str(getattr(severity, "value", severity) or "").lower()
             if _FAIL_ON_SEVERITY_RANK.get(severity, 0) >= minimum:
                 count += 1
+                break
     return count
 
 
@@ -1480,11 +1483,11 @@ def _exit_if_fail_on_threshold_met(args: argparse.Namespace, results: Any) -> No
     threshold = getattr(args, "fail_on", None)
     if not threshold:
         return
-    count = _count_findings_at_or_above(results, threshold)
+    count = _count_results_at_or_above(results, threshold)
     if count:
         print(
-            f"Failing: {count} finding(s) at or above {threshold.upper()} "
-            "severity (--fail-on)",
+            f"Failing: {count} scanned item(s) with findings at or above "
+            f"{threshold.upper()} severity (--fail-on)",
             file=sys.stderr,
         )
         sys.exit(1)

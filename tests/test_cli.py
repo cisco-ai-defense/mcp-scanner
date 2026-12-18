@@ -1020,21 +1020,26 @@ class TestStaticSubcommandCLI:
 
     @pytest.mark.parametrize(
         ("threshold", "expected"),
-        [("info", 3), ("low", 3), ("medium", 2), ("high", 1)],
+        [("info", 2), ("low", 2), ("medium", 2), ("high", 1)],
     )
-    def test_count_findings_at_or_above_handles_both_result_shapes(
+    def test_count_results_at_or_above_handles_both_result_shapes(
         self, threshold, expected
     ):
-        from mcpscanner.cli import _count_findings_at_or_above
+        from mcpscanner.cli import _count_results_at_or_above
 
         results = [
-            {"findings": {"yara_analyzer": {"severity": "HIGH"}}},
+            {
+                "findings": {
+                    "yara_analyzer": {"severity": "HIGH", "total_findings": 2},
+                    "api_analyzer": {"severity": "HIGH"},
+                }
+            },
             {"findings": [{"severity": "MEDIUM"}, {"severity": "LOW"}]},
             {"findings": {"api_analyzer": {"severity": "SAFE"}}},
             {"findings": [{"severity": "UNKNOWN"}]},
         ]
 
-        assert _count_findings_at_or_above(results, threshold) == expected
+        assert _count_results_at_or_above(results, threshold) == expected
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
