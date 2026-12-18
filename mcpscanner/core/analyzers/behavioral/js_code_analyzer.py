@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ....config.config import Config
 from ....config.constants import MCPScannerConstants
 from ....threats.threats import ThreatMapping
+from ....utils.path_safety import filter_safe_paths, safe_resolve_root
 from ...static_analysis.interprocedural.treesitter_call_graph import (
     TreeSitterCallGraphAnalyzer,
 )
@@ -142,15 +143,18 @@ def _walk_js_sources(
     Returns ``(files, budget_hit, examined)`` where ``budget_hit`` is
     ``"entry"`` or ``"file"`` when a discovery budget stopped the walk.
     """
+    resolved_root = safe_resolve_root(root)
     out: List[str] = []
     examined = 0
     for path in root.rglob("*"):
         examined += 1
         if examined > _JS_MAX_DIR_ENTRIES:
             return sorted(out), "entry", examined
-        if len(out) >= _JS_MAX_FILES:
-            return sorted(out), "file", examined
-        if not path.is_file():
+        try:
+            is_regular = path.is_file()
+        except OSError:
+            continue
+        if not is_regular:
             continue
         if path.suffix.lower() not in _JS_EXTENSIONS:
             continue
@@ -168,6 +172,15 @@ def _walk_js_sources(
         # Skip hidden dotfiles / dotted dirs within the package.
         if any(part.startswith(".") for part in rel_parts):
             continue
+        # Enforce symlink containment before updating discovery budgets or
+        # letting fallback/stub readers open the candidate file.
+        safe, _skipped = filter_safe_paths(
+            [path], resolved_root, audit_label="js_behavioral"
+        )
+        if not safe:
+            continue
+        if len(out) >= _JS_MAX_FILES:
+            return sorted(out), "file", examined
         out.append(str(path))
     return sorted(out), None, examined
 
