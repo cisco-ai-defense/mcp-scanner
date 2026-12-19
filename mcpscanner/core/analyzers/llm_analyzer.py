@@ -42,6 +42,13 @@ from .base import BaseAnalyzer, SecurityFinding
 # Unicode Tag characters U+E0020..U+E007E map one to one onto printable ASCII
 # and render as nothing ("ASCII smuggling").
 _TAG_RUN = re.compile("[\U000e0020-\U000e007e]+")
+# The three valid emoji flag tag sequences (England, Scotland, Wales): a black
+# flag, Tag letters and a cancel tag. These are ordinary emoji, kept as is.
+_TAG_FLAG = re.compile(
+    "(\U0001f3f4\U000e0067\U000e0062"
+    "(?:\U000e0065\U000e006e\U000e0067|\U000e0073\U000e0063\U000e0074"
+    "|\U000e0077\U000e006c\U000e0073)\U000e007f)"
+)
 
 
 def _joins_emoji(text: str, index: int) -> bool:
@@ -82,6 +89,15 @@ def _joins_script_letters(text: str, index: int) -> bool:
     return _script_letter(before) or _script_letter(after)
 
 
+def _splits_latin_word(text: str, index: int) -> bool:
+    """Return True if the character at ``index`` sits between two Latin letters."""
+    before = text[index - 1] if index > 0 else ""
+    after = text[index + 1] if index + 1 < len(text) else ""
+    if not before or not after:
+        return False
+    return all(char.isascii() and char.isalpha() for char in (before, after))
+
+
 # Direction marks that right-to-left text uses for correct display.
 _DIRECTION_MARKS = {"\u200e", "\u200f", "\u061c"}
 # Characters removed without a note: a soft hyphen only marks where a long
@@ -111,16 +127,37 @@ def reveal_hidden_text(text: str) -> str:
         hidden = "".join(chr(ord(char) - 0xE0000) for char in match.group(0))
         return f" [hidden text: {hidden.strip()}] "
 
-    revealed = _TAG_RUN.sub(_decode, text)
-    has_rtl = any(unicodedata.bidirectional(char) in ("R", "AL") for char in revealed)
+    # Valid flag sequences are kept; Tag runs everywhere else are decoded.
+    pieces = []
+    protected = set()
+    position = 0
+    for part_index, part in enumerate(_TAG_FLAG.split(text)):
+        if part_index % 2:
+            protected.update(range(position, position + len(part)))
+        else:
+            part = _TAG_RUN.sub(_decode, part)
+        pieces.append(part)
+        position += len(part)
+    revealed = "".join(pieces)
+    # Right-to-left context comes from real RTL letters, not from the marks.
+    has_rtl = any(
+        unicodedata.bidirectional(char) in ("R", "AL") and char not in _DIRECTION_MARKS
+        for char in revealed
+    )
     removed: Dict[str, int] = {}
     kept = []
     for index, char in enumerate(revealed):
-        if char == "\u200d" and _joins_emoji(revealed, index):
+        if index in protected:
+            kept.append(char)
+        elif char == "\u200d" and _joins_emoji(revealed, index):
             kept.append(char)
         elif char in ("\u200c", "\u200d") and _joins_script_letters(revealed, index):
             kept.append(char)
-        elif char in _DIRECTION_MARKS and has_rtl:
+        elif (
+            char in _DIRECTION_MARKS
+            and has_rtl
+            and not _splits_latin_word(revealed, index)
+        ):
             kept.append(char)
         elif char in _SILENT:
             continue
