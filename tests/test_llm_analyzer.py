@@ -151,8 +151,8 @@ class TestLLMAnalyzer:
         [
             ("Found stray } in payload", "closing brace inside string"),
             ("Template uses {unclosed", "opening brace inside string"),
-            ('Quoted \\"}\\" brace', 'escaped quote before brace'),
-            ('Trailing backslash \\\\', "escaped backslash before closing quote"),
+            ('Quoted \\"}\\" brace', "escaped quote before brace"),
+            ("Trailing backslash \\\\", "escaped backslash before closing quote"),
         ],
     )
     def test_parse_response_ignores_braces_in_strings(self, description, summary):
@@ -710,3 +710,73 @@ class TestLLMPromptCaching:
             assert "MCP Threat Analysis" in blocks[0]["text"]
         else:
             assert isinstance(messages[0]["content"], str)
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_retries_without_cache_control_when_provider_rejects_caching(
+        self, mock_completion
+    ):
+        """Fallback to plain string system prompt when a provider rejects cache_control."""
+        config = Config(
+            llm_provider_api_key="test-api-key",
+            llm_model="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+        analyzer = LLMAnalyzer(config)
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": False,
+                    "primary_threats": [],
+                }
+            }
+        )
+        mock_response.choices[0].finish_reason = "stop"
+
+        mock_completion.side_effect = [
+            ValueError(
+                "ValidationException: cachePoint is not enabled for this account"
+            ),
+            mock_response,
+            mock_response,
+        ]
+
+        findings = await analyzer.analyze("Reads a file", {"tool_name": "read_file"})
+        assert findings == []
+        assert analyzer._cache_control_disabled is True
+
+        findings_next = await analyzer.analyze(
+            "Lists files", {"tool_name": "list_files"}
+        )
+        assert findings_next == []
+        assert mock_completion.call_count == 3
+
+        first_sys = mock_completion.call_args_list[0].kwargs["messages"][0]["content"]
+        second_sys = mock_completion.call_args_list[1].kwargs["messages"][0]["content"]
+        third_sys = mock_completion.call_args_list[2].kwargs["messages"][0]["content"]
+        assert isinstance(first_sys, list)
+        assert "cache_control" in first_sys[0]
+        assert isinstance(second_sys, str)
+        assert isinstance(third_sys, str)
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_non_cache_final_error_does_not_retry_without_cache_control(
+        self, mock_completion
+    ):
+        """Unrelated non-transient errors do not trigger an uncached retry."""
+        config = Config(
+            llm_provider_api_key="test-api-key",
+            llm_model="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+        analyzer = LLMAnalyzer(config)
+        mock_completion.side_effect = ValueError("AuthenticationError: invalid token")
+
+        findings = await analyzer.analyze("Reads a file", {"tool_name": "read_file"})
+
+        assert mock_completion.call_count == 1
+        assert analyzer._cache_control_disabled is False
+        assert len(findings) == 1
+        assert findings[0].analyzer == "LLM"

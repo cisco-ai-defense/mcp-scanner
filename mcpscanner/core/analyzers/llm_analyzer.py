@@ -130,6 +130,7 @@ class LLMAnalyzer(BaseAnalyzer):
         self._aws_session_token = config.aws_session_token if is_bedrock else None
         self._aws_profile_name = config.aws_profile_name if is_bedrock else None
         self._llm_timeout = config.llm_timeout
+        self._cache_control_disabled = False
 
         # Load shared protection rules and analysis prompts
         self._protection_rules = self._load_prompt(
@@ -253,7 +254,9 @@ class LLMAnalyzer(BaseAnalyzer):
         system_text = (
             f"{self._STATIC_SYSTEM_ROLE}\n\n{self._build_static_instructions()}"
         )
-        if supports_anthropic_cache_control(self._model):
+        if not self._cache_control_disabled and supports_anthropic_cache_control(
+            self._model
+        ):
             system_content: Any = [
                 {
                     "type": "text",
@@ -685,6 +688,61 @@ class LLMAnalyzer(BaseAnalyzer):
 
         return tool_info
 
+    @staticmethod
+    def _messages_have_cache_control(messages: List[Dict[str, Any]]) -> bool:
+        """Return whether any message carries an Anthropic cache_control block."""
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list) and any(
+                isinstance(block, dict) and "cache_control" in block
+                for block in content
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _strip_cache_control(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Return a copy of messages without cache_control annotations."""
+        stripped: List[Dict[str, Any]] = []
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                stripped.append(message)
+                continue
+            if (
+                len(content) == 1
+                and isinstance(content[0], dict)
+                and content[0].get("type") == "text"
+                and set(content[0].keys()) <= {"type", "text", "cache_control"}
+            ):
+                stripped.append({**message, "content": content[0].get("text", "")})
+            else:
+                cleaned_blocks = [
+                    (
+                        {k: v for k, v in block.items() if k != "cache_control"}
+                        if isinstance(block, dict)
+                        else block
+                    )
+                    for block in content
+                ]
+                stripped.append({**message, "content": cleaned_blocks})
+        return stripped
+
+    @staticmethod
+    def _is_cache_control_rejection(exc: BaseException) -> bool:
+        """Return whether the provider rejected prompt-caching blocks."""
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in (
+                "cache_control",
+                "cachepoint",
+                "cache_point",
+                "prompt caching",
+                "cache block",
+            )
+        )
+
     async def _make_llm_request(
         self, messages: List[Dict[str, Any]], context: str = ""
     ) -> Any:
@@ -704,36 +762,6 @@ class LLMAnalyzer(BaseAnalyzer):
 
         max_attempts = self._max_retries + 1
 
-        async def operation() -> Any:
-            self.logger.debug(
-                "LLM API request for %s (max_attempts=%d)",
-                context,
-                max_attempts,
-            )
-            request_params = {
-                "model": self._model,
-                "messages": messages,
-                "max_tokens": self._max_tokens,
-                "temperature": self._temperature,
-                "timeout": self._llm_timeout,
-            }
-            apply_model_constraints(self._model, request_params)
-
-            if self._api_key:
-                request_params["api_key"] = self._api_key
-            if self._base_url:
-                request_params["api_base"] = self._base_url
-            if self._api_version:
-                request_params["api_version"] = self._api_version
-            if self._aws_region:
-                request_params["aws_region_name"] = self._aws_region
-            if self._aws_session_token:
-                request_params["aws_session_token"] = self._aws_session_token
-            if self._aws_profile_name:
-                request_params["aws_profile_name"] = self._aws_profile_name
-
-            return await acompletion(**request_params, drop_params=True)
-
         async def on_retry(exc: BaseException, attempt: int, delay: float) -> None:
             self.logger.warning(
                 "LLM API transient error, retrying in %.1fs (attempt %d/%d): %s",
@@ -743,7 +771,37 @@ class LLMAnalyzer(BaseAnalyzer):
                 type(exc).__name__,
             )
 
-        try:
+        async def _send_with_retries(request_messages: List[Dict[str, Any]]) -> Any:
+            async def operation() -> Any:
+                self.logger.debug(
+                    "LLM API request for %s (max_attempts=%d)",
+                    context,
+                    max_attempts,
+                )
+                request_params = {
+                    "model": self._model,
+                    "messages": request_messages,
+                    "max_tokens": self._max_tokens,
+                    "temperature": self._temperature,
+                    "timeout": self._llm_timeout,
+                }
+                apply_model_constraints(self._model, request_params)
+
+                if self._api_key:
+                    request_params["api_key"] = self._api_key
+                if self._base_url:
+                    request_params["api_base"] = self._base_url
+                if self._api_version:
+                    request_params["api_version"] = self._api_version
+                if self._aws_region:
+                    request_params["aws_region_name"] = self._aws_region
+                if self._aws_session_token:
+                    request_params["aws_session_token"] = self._aws_session_token
+                if self._aws_profile_name:
+                    request_params["aws_profile_name"] = self._aws_profile_name
+
+                return await acompletion(**request_params, drop_params=True)
+
             return await retry_transient_async(
                 operation,
                 max_attempts=max_attempts,
@@ -751,7 +809,27 @@ class LLMAnalyzer(BaseAnalyzer):
                 model=self._model,
                 on_retry=on_retry,
             )
+
+        try:
+            return await _send_with_retries(messages)
         except Exception as e:
+            if (
+                classify_analyzer_error(e, context="llm", model=self._model)
+                is ErrorKind.FINAL
+                and self._messages_have_cache_control(messages)
+                and self._is_cache_control_rejection(e)
+            ):
+                self.logger.warning(
+                    "Model %s rejected prompt caching; retrying without cache_control",
+                    self._model,
+                )
+                self._cache_control_disabled = True
+                uncached_messages = self._strip_cache_control(messages)
+                try:
+                    return await _send_with_retries(uncached_messages)
+                except Exception as fallback_exc:
+                    e = fallback_exc
+
             kind = classify_analyzer_error(e, context="llm", model=self._model)
             if kind is ErrorKind.FINAL:
                 self.logger.error("LLM API final error: %s", type(e).__name__)
