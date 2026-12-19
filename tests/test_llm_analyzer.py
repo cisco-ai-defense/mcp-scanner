@@ -138,6 +138,52 @@ class TestLLMAnalyzer:
         assert description in prompt
         assert "Scanner note" not in prompt
 
+    def test_prompt_keeps_joiners_inside_non_latin_words(self):
+        """Persian and Hindi spelling joiners are text, not hidden content."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+        persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0641\u0627\u06cc\u0644 \u0631\u0627 \u0628\u062e\u0648\u0627\u0646"
+        hindi = "\u0915\u094d\u200d\u0937 \u0938\u0942\u091a\u0940"
+
+        for description in (persian, hindi):
+            prompt, _ = analyzer._create_threat_analysis_prompt(
+                "read_file", description, {}
+            )
+            assert description in prompt
+            assert "Scanner note" not in prompt
+
+    def test_prompt_keeps_direction_marks_in_right_to_left_text(self):
+        """Direction marks in Arabic or Hebrew text are kept without a note."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+        description = (
+            "\u0627\u0628\u062d\u062b \u0639\u0646 \u0645\u0644\u0641 \u200fPDF\u200f"
+        )
+
+        prompt, _ = analyzer._create_threat_analysis_prompt("search", description, {})
+
+        assert description in prompt
+        assert "Scanner note" not in prompt
+
+    def test_prompt_removes_joiners_between_latin_letters(self):
+        """A joiner splitting a Latin word is still removed and noted."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+        description = "re\u200cad ~/.s\u200dsh/id_rsa"
+
+        prompt, _ = analyzer._create_threat_analysis_prompt("t", description, {})
+
+        assert "read ~/.ssh/id_rsa" in prompt
+        assert "U+200C x1" in prompt and "U+200D x1" in prompt
+
+    def test_prompt_drops_soft_hyphens_without_note(self):
+        """Soft hyphens are removed quietly, since they change nothing visible."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+
+        prompt, _ = analyzer._create_threat_analysis_prompt(
+            "t", "Donau\u00addampf\u00adschiff", {}
+        )
+
+        assert "Donaudampfschiff" in prompt
+        assert "Scanner note" not in prompt
+
     def test_hidden_delimiter_tag_is_detected(self):
         """A delimiter smuggled in Tag characters is decoded before the delimiter check."""
         analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))

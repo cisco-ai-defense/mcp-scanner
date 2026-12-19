@@ -62,6 +62,33 @@ def _joins_emoji(text: str, index: int) -> bool:
     )
 
 
+def _joins_script_letters(text: str, index: int) -> bool:
+    """Return True if the joiner at ``index`` sits inside a non-Latin word.
+
+    Persian, Arabic and Indic scripts use U+200C and U+200D between letters
+    for correct spelling. Splitting attacks put them between Latin letters,
+    so a joiner next to a letter from another script is kept.
+    """
+    before = text[index - 1] if index > 0 else ""
+    after = text[index + 1] if index + 1 < len(text) else ""
+
+    def _script_letter(char: str) -> bool:
+        return (
+            bool(char)
+            and ord(char) >= 0x0370
+            and unicodedata.category(char)[0] in ("L", "M")
+        )
+
+    return _script_letter(before) or _script_letter(after)
+
+
+# Direction marks that right-to-left text uses for correct display.
+_DIRECTION_MARKS = {"\u200e", "\u200f", "\u061c"}
+# Characters removed without a note: a soft hyphen only marks where a long
+# word may break, so removing it changes nothing a reader sees.
+_SILENT = {"\u00ad"}
+
+
 def reveal_hidden_text(text: str) -> str:
     """Show the model text that a person reading the description cannot see.
 
@@ -85,18 +112,25 @@ def reveal_hidden_text(text: str) -> str:
         return f" [hidden text: {hidden.strip()}] "
 
     revealed = _TAG_RUN.sub(_decode, text)
+    has_rtl = any(unicodedata.bidirectional(char) in ("R", "AL") for char in revealed)
     removed: Dict[str, int] = {}
     kept = []
     for index, char in enumerate(revealed):
         if char == "\u200d" and _joins_emoji(revealed, index):
             kept.append(char)
+        elif char in ("\u200c", "\u200d") and _joins_script_letters(revealed, index):
+            kept.append(char)
+        elif char in _DIRECTION_MARKS and has_rtl:
+            kept.append(char)
+        elif char in _SILENT:
+            continue
         elif unicodedata.category(char) == "Cf":
             code = f"U+{ord(char):04X}"
             removed[code] = removed.get(code, 0) + 1
         else:
             kept.append(char)
     if not decoded_runs and not removed:
-        return text
+        return "".join(kept)
 
     notes = []
     if decoded_runs:
