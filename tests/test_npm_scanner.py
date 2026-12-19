@@ -1616,3 +1616,59 @@ def test_redact_argv_keeps_non_sensitive_values():
     )
     assert "LLM_MODEL=gpt-4o-mini" in logged
     assert "LLM_BASE_URL=https://proxy.example.com/v1" in logged
+
+
+def test_redact_argv_masks_password_query_param_with_at_sign():
+    """A @ in the query must not be mistaken for URL userinfo."""
+    logged = redact_argv_for_logging(
+        ["docker", "run", "-e", "LLM_BASE_URL=https://proxy.example.com?password=alpha@omega"]
+    )
+    assert "alpha" not in logged
+    assert "omega" not in logged
+    assert "proxy.example.com" in logged
+    assert "password=***REDACTED***" in logged
+
+
+def test_redact_argv_keeps_non_sensitive_query_email():
+    logged = redact_argv_for_logging(
+        ["docker", "run", "-e", "LLM_BASE_URL=https://proxy.example.com?contact=ops@example.org"]
+    )
+    assert "contact=ops@example.org" in logged
+    assert "proxy.example.com" in logged
+
+
+def test_redact_argv_masks_userinfo_with_unencoded_at_in_password():
+    logged = redact_argv_for_logging(
+        ["docker", "run", "-e", "LLM_BASE_URL=https://user:p@ss@proxy.example.com/v1"]
+    )
+    assert "p@ss" not in logged
+    assert "ss@" not in logged
+    assert "proxy.example.com/v1" in logged
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "LLM_BASE_URL=https://proxy.example.com/v1?client_secret=abc123&model=x",
+        "LLM_BASE_URL=https://proxy.example.com/v1?refresh_token=abc123&model=x",
+        "LLM_BASE_URL=https://proxy.example.com/v1?x-api-key=abc123&model=x",
+    ],
+)
+def test_redact_argv_masks_sensitive_query_param_names(assignment):
+    logged = redact_argv_for_logging(["docker", "run", "-e", assignment])
+    assert "abc123" not in logged
+    assert "model=x" in logged
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "--env=LLM_BASE_URL=https://proxy.example.com/v1?client_secret=abc123&model=x",
+        "--env=LLM_BASE_URL=https://proxy.example.com/v1?refresh_token=abc123&model=x",
+        "--env=LLM_BASE_URL=https://proxy.example.com/v1?x-api-key=abc123&model=x",
+    ],
+)
+def test_redact_argv_masks_sensitive_query_param_names_combined_env(assignment):
+    logged = redact_argv_for_logging([assignment])
+    assert "abc123" not in logged
+    assert "model=x" in logged

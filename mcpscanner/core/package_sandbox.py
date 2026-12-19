@@ -110,11 +110,11 @@ _SENSITIVE_ENV_SUBSTRINGS = (
 # LLM endpoint) or a base URL carrying ``?api_key=...``. The scanners pass
 # ``LLM_BASE_URL`` through ``-e`` and log the argv at DEBUG, so userinfo and
 # credential-bearing query parameters are masked wherever they appear.
-_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
-_URL_SENSITIVE_QUERY_RE = re.compile(
-    r"(?i)([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|"
-    r"password|authorization|cookie|credential|session)=)[^&\s]+"
-)
+# Greedy across embedded ``@`` characters (an unencoded password may contain
+# one) but stop at the path, query and fragment boundaries so a ``@`` in the
+# query string is never mistaken for userinfo.
+_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]+@")
+_URL_QUERY_PARAM_RE = re.compile(r"([?&])([A-Za-z0-9_.\-]+)=([^&\s#]+)")
 
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,16 @@ def _redact_argv_piece(piece: str) -> Optional[str]:
 def _redact_url_credentials(piece: str) -> str:
     """Mask URL userinfo and credential query parameters in ``piece``."""
     redacted = _URL_USERINFO_RE.sub(r"\1***REDACTED***@", piece)
-    return _URL_SENSITIVE_QUERY_RE.sub(r"\1***REDACTED***", redacted)
+
+    def _mask_param(match: "re.Match[str]") -> str:
+        # Query parameter names follow the same sensitive-name policy as
+        # environment names, so client_secret, refresh_token and x-api-key
+        # are masked while unrelated parameters stay visible.
+        if _is_sensitive_env_name(match.group(2)):
+            return f"{match.group(1)}{match.group(2)}=***REDACTED***"
+        return match.group(0)
+
+    return _URL_QUERY_PARAM_RE.sub(_mask_param, redacted)
 
 
 def _is_sensitive_env_name(name: str) -> bool:
