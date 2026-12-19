@@ -51,21 +51,46 @@ _TAG_FLAG = re.compile(
 )
 
 
+def _neighbour(text: str, index: int, step: int) -> str:
+    """Return the nearest visible base character before or after ``index``.
+
+    Invisible format characters (category Cf) and combining marks are skipped,
+    so a run like ``g\u200b\u200fn`` is judged by ``g`` and ``n``.
+    """
+    index += step
+    while 0 <= index < len(text):
+        if unicodedata.category(text[index]) not in ("Cf", "Mn", "Me"):
+            return text[index]
+        index += step
+    return ""
+
+
+def _is_letter(char: str) -> bool:
+    return bool(char) and unicodedata.category(char).startswith("L")
+
+
+def _is_latin(char: str) -> bool:
+    return _is_letter(char) and unicodedata.name(char, "").startswith("LATIN")
+
+
+def _is_rtl_letter(char: str) -> bool:
+    return _is_letter(char) and unicodedata.bidirectional(char) in ("R", "AL")
+
+
 def _joins_emoji(text: str, index: int) -> bool:
     """Return True if the zero-width joiner at ``index`` sits between symbols.
 
-    Emoji sequences such as family or profession emoji use U+200D between
-    symbols, so a joiner there is ordinary text rather than hidden content.
+    Emoji ZWJ sequences (family, profession, head-shaking and others) put
+    U+200D between a pictograph and another symbol, so a joiner there is
+    ordinary text rather than hidden content.
     """
-    before = text[index - 1] if index > 0 else ""
-    after = text[index + 1] if index + 1 < len(text) else ""
-    if before and unicodedata.category(before) == "Mn" and index > 1:
-        before = text[index - 2]
+    before = _neighbour(text, index, -1)
+    after = _neighbour(text, index, 1)
     return (
         bool(before)
         and bool(after)
         and unicodedata.category(before) in ("So", "Sk")
-        and unicodedata.category(after) == "So"
+        and unicodedata.category(after).startswith("S")
     )
 
 
@@ -73,29 +98,25 @@ def _joins_script_letters(text: str, index: int) -> bool:
     """Return True if the joiner at ``index`` sits inside a non-Latin word.
 
     Persian, Arabic and Indic scripts use U+200C and U+200D between letters
-    for correct spelling. Splitting attacks put them between Latin letters,
-    so a joiner next to a letter from another script is kept.
+    for correct spelling. Splitting attacks put them inside Latin words, so a
+    joiner is kept only next to a letter from a non-Latin script.
     """
-    before = text[index - 1] if index > 0 else ""
-    after = text[index + 1] if index + 1 < len(text) else ""
-
-    def _script_letter(char: str) -> bool:
-        return (
-            bool(char)
-            and ord(char) >= 0x0370
-            and unicodedata.category(char)[0] in ("L", "M")
-        )
-
-    return _script_letter(before) or _script_letter(after)
+    return any(
+        _is_letter(char) and not _is_latin(char)
+        for char in (_neighbour(text, index, -1), _neighbour(text, index, 1))
+    )
 
 
-def _splits_latin_word(text: str, index: int) -> bool:
-    """Return True if the character at ``index`` sits between two Latin letters."""
-    before = text[index - 1] if index > 0 else ""
-    after = text[index + 1] if index + 1 < len(text) else ""
-    if not before or not after:
-        return False
-    return all(char.isascii() and char.isalpha() for char in (before, after))
+def _inside_word(text: str, index: int) -> bool:
+    """Return True if ``index`` sits between two letters, neither right-to-left."""
+    before = _neighbour(text, index, -1)
+    after = _neighbour(text, index, 1)
+    return (
+        _is_letter(before)
+        and _is_letter(after)
+        and not _is_rtl_letter(before)
+        and not _is_rtl_letter(after)
+    )
 
 
 # Direction marks that right-to-left text uses for correct display.
@@ -139,11 +160,8 @@ def reveal_hidden_text(text: str) -> str:
         pieces.append(part)
         position += len(part)
     revealed = "".join(pieces)
-    # Right-to-left context comes from real RTL letters, not from the marks.
-    has_rtl = any(
-        unicodedata.bidirectional(char) in ("R", "AL") and char not in _DIRECTION_MARKS
-        for char in revealed
-    )
+    # Right-to-left context comes from real RTL letters, not marks or punctuation.
+    has_rtl = any(_is_rtl_letter(char) for char in revealed)
     removed: Dict[str, int] = {}
     kept = []
     for index, char in enumerate(revealed):
@@ -153,11 +171,7 @@ def reveal_hidden_text(text: str) -> str:
             kept.append(char)
         elif char in ("\u200c", "\u200d") and _joins_script_letters(revealed, index):
             kept.append(char)
-        elif (
-            char in _DIRECTION_MARKS
-            and has_rtl
-            and not _splits_latin_word(revealed, index)
-        ):
+        elif char in _DIRECTION_MARKS and has_rtl and not _inside_word(revealed, index):
             kept.append(char)
         elif char in _SILENT:
             continue
