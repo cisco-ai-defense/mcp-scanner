@@ -114,7 +114,10 @@ _SENSITIVE_ENV_SUBSTRINGS = (
 # one) but stop at the path, query and fragment boundaries so a ``@`` in the
 # query string is never mistaken for userinfo.
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]+@")
-_URL_QUERY_PARAM_RE = re.compile(r"([?&])([A-Za-z0-9_.%\-]+)=([^&\s#]+)")
+# Capture the complete query name up to the query delimiters so bracketed
+# spellings (client_secret[]=...) and percent-encoded ones
+# (client_secret%5B%5D=...) are classified whole, not skipped.
+_URL_QUERY_PARAM_RE = re.compile(r"([?&])([^?&#=\s]+)=([^&\s#]+)")
 # Only a plain name may be treated as the KEY in KEY=VALUE. Anything else
 # (notably a URL, whose text before the first "=" can contain a sensitive
 # substring such as "?token") must fall through to URL masking instead.
