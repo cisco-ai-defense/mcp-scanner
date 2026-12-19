@@ -11,6 +11,22 @@ _NO_TEMPERATURE_RE = re.compile(
     r"opus-4[-.][7-9]|opus-[5-9]|(?<![a-z0-9-])claude-(?:fable|mythos)"
     r"|sonnet-[5-9]|haiku-[5-9]"
 )
+_ANTHROPIC_CACHE_RE = re.compile(
+    r"^(?:anthropic/|claude-)|(?:^|/)[^/]*anthropic\.claude-|^vertex_ai/claude-"
+)
+# Legacy Claude generations that reject prompt caching / Bedrock cachePoint
+# with HTTP 400 (ValidationException / BadRequestError).
+_UNSUPPORTED_ANTHROPIC_CACHE_RE = re.compile(
+    r"claude-(?:instant|v?2(?:\b|\.)|3[-.](?:sonnet|opus|haiku)|3[-.]5-sonnet[-@]20240620)"
+)
+
+
+def supports_anthropic_cache_control(model: str) -> bool:
+    """Return whether Anthropic-style ``cache_control`` blocks are supported."""
+    normalized = (model or "").lower()
+    if not _ANTHROPIC_CACHE_RE.search(normalized):
+        return False
+    return not _UNSUPPORTED_ANTHROPIC_CACHE_RE.search(normalized)
 
 
 def supports_temperature(model: str) -> bool:
