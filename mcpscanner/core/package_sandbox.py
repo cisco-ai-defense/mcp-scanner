@@ -89,7 +89,32 @@ _SENSITIVE_ENV_NAMES = frozenset(
         "VIRUSTOTAL_API_KEY",
     }
 )
-_SENSITIVE_ENV_SUBSTRINGS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD")
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "API_KEY",
+    "APIKEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "AUTHORIZATION",
+    "COOKIE",
+    "CREDENTIAL",
+    "PRIVATE_KEY",
+    "ACCESS_KEY",
+    "SESSION",
+    "BEARER",
+)
+
+# Credentials can also ride inside a value whose name looks harmless, most
+# notably ``LLM_BASE_URL=https://user:pass@proxy.example.com/v1`` (a proxied
+# LLM endpoint) or a base URL carrying ``?api_key=...``. The scanners pass
+# ``LLM_BASE_URL`` through ``-e`` and log the argv at DEBUG, so userinfo and
+# credential-bearing query parameters are masked wherever they appear.
+_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+_URL_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|"
+    r"password|authorization|cookie|credential|session)=)[^&\s]+"
+)
 
 
 logger = logging.getLogger(__name__)
@@ -160,15 +185,25 @@ def _redact_argv_piece(piece: str) -> Optional[str]:
             key, _, value = remainder.partition("=")
             if value and _is_sensitive_env_name(key):
                 return f"{option}={key}=***REDACTED***"
-        return None
+        redacted = _redact_url_credentials(piece)
+        return redacted if redacted != piece else None
     key, _, value = piece.partition("=")
     if value and _is_sensitive_env_name(key):
         return f"{key}=***REDACTED***"
-    return None
+    redacted = _redact_url_credentials(piece)
+    return redacted if redacted != piece else None
+
+
+def _redact_url_credentials(piece: str) -> str:
+    """Mask URL userinfo and credential query parameters in ``piece``."""
+    redacted = _URL_USERINFO_RE.sub(r"\1***REDACTED***@", piece)
+    return _URL_SENSITIVE_QUERY_RE.sub(r"\1***REDACTED***", redacted)
 
 
 def _is_sensitive_env_name(name: str) -> bool:
-    upper = name.upper()
+    # Header-style names (``X-API-KEY``) use hyphens where env names use
+    # underscores; normalise so one substring list covers both.
+    upper = name.upper().replace("-", "_")
     if upper in _SENSITIVE_ENV_NAMES:
         return True
     return any(sub in upper for sub in _SENSITIVE_ENV_SUBSTRINGS)
