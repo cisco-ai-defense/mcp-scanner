@@ -810,13 +810,19 @@ class LLMAnalyzer(BaseAnalyzer):
                 on_retry=on_retry,
             )
 
+        initial_messages = (
+            self._strip_cache_control(messages)
+            if self._cache_control_disabled
+            else messages
+        )
+
         try:
-            return await _send_with_retries(messages)
+            return await _send_with_retries(initial_messages)
         except Exception as e:
             if (
                 classify_analyzer_error(e, context="llm", model=self._model)
                 is ErrorKind.FINAL
-                and self._messages_have_cache_control(messages)
+                and self._messages_have_cache_control(initial_messages)
                 and self._is_cache_control_rejection(e)
             ):
                 self.logger.warning(
@@ -824,7 +830,7 @@ class LLMAnalyzer(BaseAnalyzer):
                     self._model,
                 )
                 self._cache_control_disabled = True
-                uncached_messages = self._strip_cache_control(messages)
+                uncached_messages = self._strip_cache_control(initial_messages)
                 try:
                     return await _send_with_retries(uncached_messages)
                 except Exception as fallback_exc:
@@ -838,4 +844,4 @@ class LLMAnalyzer(BaseAnalyzer):
                     "LLM API transient error, retries exhausted: %s",
                     type(e).__name__,
                 )
-            raise
+            raise e

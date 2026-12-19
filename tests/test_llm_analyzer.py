@@ -780,3 +780,76 @@ class TestLLMPromptCaching:
         assert analyzer._cache_control_disabled is False
         assert len(findings) == 1
         assert findings[0].analyzer == "LLM"
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_uncached_fallback_propagates_fallback_exception(
+        self, mock_completion
+    ):
+        """If the uncached retry also fails, raise the fallback exception rather than the original."""
+        config = Config(
+            llm_provider_api_key="test-api-key",
+            llm_model="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            llm_max_retries=0,
+        )
+        analyzer = LLMAnalyzer(config)
+        mock_completion.side_effect = [
+            ValueError(
+                "ValidationException: cachePoint is not enabled for this account"
+            ),
+            TimeoutError("request timed out"),
+        ]
+
+        with pytest.raises(TimeoutError, match="request timed out"):
+            await analyzer._make_llm_request(
+                analyzer._build_analysis_messages("user payload"), context="tool"
+            )
+
+        assert mock_completion.call_count == 2
+        assert analyzer._cache_control_disabled is True
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_empty_completion_retry_strips_cache_control_once_disabled(
+        self, mock_completion
+    ):
+        """Retrying an empty completion reuses the disabled-cache state on retained messages."""
+        config = Config(
+            llm_provider_api_key="test-api-key",
+            llm_model="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            llm_max_retries=1,
+            llm_rate_limit_delay=0.0,
+        )
+        analyzer = LLMAnalyzer(config)
+
+        empty_response = MagicMock()
+        empty_response.choices = [MagicMock()]
+        empty_response.choices[0].message.content = ""
+        empty_response.choices[0].finish_reason = "stop"
+
+        valid_response = MagicMock()
+        valid_response.choices = [MagicMock()]
+        valid_response.choices[0].message.content = json.dumps(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": False,
+                    "primary_threats": [],
+                }
+            }
+        )
+        valid_response.choices[0].finish_reason = "stop"
+
+        mock_completion.side_effect = [
+            ValueError(
+                "ValidationException: cachePoint is not enabled for this account"
+            ),
+            empty_response,
+            valid_response,
+        ]
+
+        findings = await analyzer.analyze("Reads a file", {"tool_name": "read_file"})
+
+        assert findings == []
+        assert mock_completion.call_count == 3
+        third_sys = mock_completion.call_args_list[2].kwargs["messages"][0]["content"]
+        assert isinstance(third_sys, str)
