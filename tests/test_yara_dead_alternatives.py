@@ -120,6 +120,8 @@ BENIGN = [
     ("sql_injection", "Put the display to sleep (5.5 minutes by default)."),
     ("sql_injection", "Run a benchmark (3,000 runs per model)."),
     ("sql_injection", "Run a benchmark (3, 5 or 10 runs)."),
+    ("sql_injection", "Run a benchmark (3,000-iteration runs)."),
+    ("sql_injection", "Run a benchmark (3,000+ runs per model)."),
     ("sql_injection", "Reports whether xp_cmdshell is enabled on the server."),
     # A quoted or possessive mention of the procedure name is not a call.
     ("sql_injection", "Reports whether 'xp_cmdshell' is enabled on the server."),

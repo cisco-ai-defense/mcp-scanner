@@ -26,9 +26,10 @@ rule sql_injection{
         // English words, so the parenthesis must follow directly, or enclose a
         // number that ends the argument: "sleep (low power mode)",
         // "sleep (5.5 minutes)" and "benchmark (3,000 runs)" are prose, while
-        // "BENCHMARK (5000000, 1+MD5(1))" is a call. T-SQL writes
+        // "BENCHMARK (5000000, 1+MD5(1))" is a call (a second number needs a
+        // space after the comma, which a thousands separator never has). T-SQL writes
         // WAITFOR DELAY '0:0:5' without parentheses.
-        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*(\)|,\s*([^0-9\s]|\d+(\.\d*)?\s*[-+*\/%)])))|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
+        $time_based_injections = /\b((SLEEP|BENCHMARK)(\(|\s+\(\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*(\)|,(\s*[^0-9\s]|\s+\d+(\.\d*)?\s*[-+*\/%)])))|pg_sleep\s*\(|WAITFOR\s+DELAY\s+['"@])/i
 
         // Error-based injection methods. "cast (actors and crew)" is prose, so
         // CAST needs its parenthesis directly after it.
