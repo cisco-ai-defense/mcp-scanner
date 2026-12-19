@@ -624,6 +624,14 @@ class VirusTotalAnalyzer:
                 sha256_hash.update(byte_block)
         return sha256_hash.hexdigest()
 
+    @staticmethod
+    def _completed_engines(vt_result: Dict[str, Any]) -> int:
+        """Count verdicts only. total_engines also includes failed attempts."""
+        return sum(
+            vt_result.get(key, 0)
+            for key in ("malicious", "suspicious", "undetected", "harmless")
+        )
+
     def _query_virustotal_cached(
         self, file_hash: str, *, bypass_cache: bool = False
     ) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str]]:
@@ -650,7 +658,7 @@ class VirusTotalAnalyzer:
         # the cache for a hash that was already uploaded.
         if error is None and (
             (not found and not bypass_cache)
-            or (found and result is not None and result.get("total_engines", 0) > 0)
+            or (found and result is not None and self._completed_engines(result) > 0)
         ):
             self._hash_cache[file_hash] = (result, found)
 
@@ -854,7 +862,7 @@ class VirusTotalAnalyzer:
                         if error:
                             logger.warning("Post-upload lookup failed: %s", error)
                             return None
-                        if result and result.get("total_engines", 0) > 0:
+                        if result and self._completed_engines(result) > 0:
                             logger.info(
                                 "Analysis complete: %d/%d vendors scanned",
                                 result.get("malicious", 0),
@@ -885,11 +893,11 @@ class VirusTotalAnalyzer:
             if error:
                 logger.warning("Post-upload lookup failed: %s", error)
                 return None
-            if result and result.get("total_engines", 0) > 0:
+            if result and self._completed_engines(result) > 0:
                 return result
             if result is not None:
                 logger.warning(
-                    "Post-upload lookup returned 0 engines for %s — treating as incomplete",
+                    "Post-upload lookup returned no verdicts for %s — treating as incomplete",
                     file_path.name,
                 )
             return None
@@ -928,9 +936,9 @@ class VirusTotalAnalyzer:
                 )
             return None, "suspicious"
 
-        if total <= 0:
+        if self._completed_engines(vt_result) == 0:
             logger.warning(
-                "VT analysis incomplete (0 engines scanned) — %s",
+                "VT analysis incomplete (no engine verdicts) — %s",
                 target_path,
             )
             return None, "incomplete"

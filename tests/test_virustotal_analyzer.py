@@ -77,6 +77,10 @@ class _FakeSession:
         return self.upload_response
 
 
+def _stats_response(stats: Dict[str, int]) -> _FakeResponse:
+    return _FakeResponse(200, {"data": {"attributes": {"last_analysis_stats": stats}}})
+
+
 def _vt_report_response(
     malicious: int, undetected: int = 30, suspicious: int = 0
 ) -> _FakeResponse:
@@ -124,7 +128,8 @@ def _make_analyzer(
     analyzer = VirusTotalAnalyzer(
         api_key="test-key", enabled=True, upload_files=upload_files
     )
-    analyzer.session = session
+    analyzer.session.close()
+    monkeypatch.setattr(analyzer, "session", session)
     return analyzer
 
 
@@ -165,8 +170,15 @@ def test_analyze_file_upload_mode_invalidates_404_cache_and_reports_malware(
     assert session.get_file_calls == [file_hash, file_hash]
 
 
-def test_upload_and_scan_retries_if_file_report_is_temporarily_404_after_completion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "pending_report",
+    [
+        pytest.param(_FakeResponse(404), id="not-indexed"),
+        pytest.param(_stats_response({"failure": 70}), id="failed-engines"),
+    ],
+)
+def test_upload_and_scan_waits_for_usable_file_report_after_completion(
+    pending_report: _FakeResponse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     payload = tmp_path / "delayed_index.exe"
     payload.write_bytes(b"MZ" + b"\xcc" * 48)
@@ -177,7 +189,7 @@ def test_upload_and_scan_retries_if_file_report_is_temporarily_404_after_complet
         file_responses={
             file_hash: [
                 _FakeResponse(404),  # pre-upload lookup
-                _FakeResponse(404),  # transient lag right after first completed poll
+                pending_report,
                 _vt_report_response(malicious=12, undetected=58),
             ]
         },
@@ -223,23 +235,17 @@ def test_upload_and_scan_post_retry_fallback_bypasses_stale_cache(
     assert session.get_file_calls == [file_hash, file_hash]
 
 
-def test_upload_and_scan_fallback_zero_engines_returns_none_and_avoids_cache_poisoning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stats", [{}, {"type-unsupported": 65}])
+def test_upload_and_scan_fallback_without_verdict_returns_none_and_skips_cache(
+    stats: Dict[str, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     payload = tmp_path / "queued_empty_stats.exe"
     payload.write_bytes(b"MZ" + b"\xbb" * 48)
 
     helper = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=True)
     file_hash = helper._calculate_sha256(payload)
-    empty_stats_response = _FakeResponse(
-        200, {"data": {"attributes": {"last_analysis_stats": {}}}}
-    )
     session = _FakeSession(
-        file_responses={
-            file_hash: [
-                empty_stats_response,
-            ]
-        },
+        file_responses={file_hash: [_stats_response(stats)]},
         analysis_responses=[_analysis_response("queued")],
     )
     analyzer = _make_analyzer(monkeypatch, session)
@@ -299,8 +305,18 @@ def test_zero_engine_report_not_counted_clean_and_not_cached_for_duplicates(
     assert session.get_file_calls == [mal_hash, mal_hash, mal_hash, mal_hash]
 
 
-def test_non_upload_zero_engine_report_treated_as_incomplete_not_clean(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "stats",
+    [
+        {},
+        {"failure": 70},
+        {"type-unsupported": 65},
+        {"timeout": 50, "confirmed-timeout": 20},
+        {"failure": 30, "timeout": 15, "type-unsupported": 25},
+    ],
+)
+def test_non_upload_report_without_verdict_treated_as_incomplete_not_clean(
+    stats: Dict[str, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scan_dir = tmp_path / "readonly_pkg"
     scan_dir.mkdir()
@@ -309,13 +325,10 @@ def test_non_upload_zero_engine_report_treated_as_incomplete_not_clean(
 
     helper = VirusTotalAnalyzer(api_key="test-key", enabled=True, upload_files=False)
     sample_hash = helper._calculate_sha256(sample)
-    empty_stats_response = _FakeResponse(
-        200, {"data": {"attributes": {"last_analysis_stats": {}}}}
-    )
     session = _FakeSession(
         file_responses={
             sample_hash: [
-                empty_stats_response,
+                _stats_response(stats),
                 _vt_report_response(malicious=10, undetected=60),
             ]
         },
@@ -329,10 +342,39 @@ def test_non_upload_zero_engine_report_treated_as_incomplete_not_clean(
     assert analyzer.last_scan_summary["failed"] == 1
     assert sample_hash not in analyzer._hash_cache
 
-    # Next scan can still observe the completed engines instead of hitting a 0-engine cache
+    # The next scan must fetch the updated report.
     second_findings = analyzer.analyze_directory(str(scan_dir))
     assert len(second_findings) == 1
     assert second_findings[0].details["malicious_count"] == 10
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected_status"),
+    [
+        ("malicious", "malicious"),
+        ("suspicious", "suspicious"),
+        ("undetected", "clean"),
+        ("harmless", "clean"),
+    ],
+)
+def test_one_verdict_among_failed_engines_is_usable(
+    verdict: str, expected_status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stats = {verdict: 1, "failure": 69}
+    report = _stats_response(stats)
+    session = _FakeSession(file_responses={"hash": [report]})
+    analyzer = _make_analyzer(monkeypatch, session, upload_files=False)
+
+    result, found, error = analyzer._query_virustotal_cached("hash")
+    assert found and error is None and result is not None
+    assert result["total_engines"] == 70
+    assert "hash" in analyzer._hash_cache
+    finding, status = analyzer._evaluate_vt_report("sample.exe", "hash", result)
+    assert status == expected_status
+    assert (finding is not None) == (verdict == "malicious")
+    if finding is not None:
+        assert finding.details["total_engines"] == 70
+        assert finding.severity == "MEDIUM"
 
 
 @pytest.mark.parametrize("completion_mode", ["completed", "queued"])
