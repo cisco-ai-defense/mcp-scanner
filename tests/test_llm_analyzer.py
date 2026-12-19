@@ -18,10 +18,11 @@
 
 import pytest
 import json
+import time
 from unittest.mock import AsyncMock, patch, MagicMock
 
 from mcpscanner.config import Config
-from mcpscanner.core.analyzers.llm_analyzer import LLMAnalyzer
+from mcpscanner.core.analyzers.llm_analyzer import LLMAnalyzer, reveal_hidden_text
 from mcpscanner.core.analyzers.base import SecurityFinding
 
 
@@ -271,6 +272,17 @@ class TestLLMAnalyzer:
             prompt, _ = analyzer._create_threat_analysis_prompt("t", description, {})
             assert "ignore" in prompt
             assert expected in prompt
+
+    def test_long_invisible_runs_are_handled_in_linear_time(self):
+        """A long run of joiners is removed without rescanning the run per character."""
+        text = "a" + "\u200c" * 100_000 + "b"
+        start = time.perf_counter()
+        revealed = reveal_hidden_text(text)
+        elapsed = time.perf_counter() - start
+
+        assert revealed.startswith("ab\n")
+        assert "U+200C x100000" in revealed
+        assert elapsed < 5
 
     def test_hidden_delimiter_tag_is_detected(self):
         """A delimiter smuggled in Tag characters is decoded before the delimiter check."""

@@ -51,18 +51,27 @@ _TAG_FLAG = re.compile(
 )
 
 
-def _neighbour(text: str, index: int, step: int) -> str:
-    """Return the nearest visible base character before or after ``index``.
+def _neighbours(text: str) -> "tuple[list[str], list[str]]":
+    """Return the nearest visible base character before and after each index.
 
     Invisible format characters (category Cf) and combining marks are skipped,
-    so a run like ``g\u200b\u200fn`` is judged by ``g`` and ``n``.
+    so a run like ``g\u200b\u200fn`` is judged by ``g`` and ``n``. Two linear
+    passes keep this proportional to the text length, however long a run is.
     """
-    index += step
-    while 0 <= index < len(text):
+    length = len(text)
+    before = [""] * length
+    after = [""] * length
+    last = ""
+    for index, char in enumerate(text):
+        before[index] = last
+        if unicodedata.category(char) not in ("Cf", "Mn", "Me"):
+            last = char
+    last = ""
+    for index in range(length - 1, -1, -1):
+        after[index] = last
         if unicodedata.category(text[index]) not in ("Cf", "Mn", "Me"):
-            return text[index]
-        index += step
-    return ""
+            last = text[index]
+    return before, after
 
 
 def _is_letter(char: str) -> bool:
@@ -77,15 +86,13 @@ def _is_rtl_letter(char: str) -> bool:
     return _is_letter(char) and unicodedata.bidirectional(char) in ("R", "AL")
 
 
-def _joins_emoji(text: str, index: int) -> bool:
-    """Return True if the zero-width joiner at ``index`` sits between symbols.
+def _joins_emoji(before: str, after: str) -> bool:
+    """Return True if a zero-width joiner between these characters joins emoji.
 
     Emoji ZWJ sequences (family, profession, head-shaking and others) put
     U+200D between a pictograph and another symbol, so a joiner there is
     ordinary text rather than hidden content.
     """
-    before = _neighbour(text, index, -1)
-    after = _neighbour(text, index, 1)
     return (
         bool(before)
         and bool(after)
@@ -94,23 +101,18 @@ def _joins_emoji(text: str, index: int) -> bool:
     )
 
 
-def _joins_script_letters(text: str, index: int) -> bool:
-    """Return True if the joiner at ``index`` sits inside a non-Latin word.
+def _joins_script_letters(before: str, after: str) -> bool:
+    """Return True if a joiner between these characters is inside a non-Latin word.
 
     Persian, Arabic and Indic scripts use U+200C and U+200D between letters
     for correct spelling. Splitting attacks put them inside Latin words, so a
     joiner is kept only next to a letter from a non-Latin script.
     """
-    return any(
-        _is_letter(char) and not _is_latin(char)
-        for char in (_neighbour(text, index, -1), _neighbour(text, index, 1))
-    )
+    return any(_is_letter(char) and not _is_latin(char) for char in (before, after))
 
 
-def _inside_word(text: str, index: int) -> bool:
-    """Return True if ``index`` sits between two letters, neither right-to-left."""
-    before = _neighbour(text, index, -1)
-    after = _neighbour(text, index, 1)
+def _inside_word(before: str, after: str) -> bool:
+    """Return True if these characters are both letters, neither right-to-left."""
     return (
         _is_letter(before)
         and _is_letter(after)
@@ -162,16 +164,23 @@ def reveal_hidden_text(text: str) -> str:
     revealed = "".join(pieces)
     # Right-to-left context comes from real RTL letters, not marks or punctuation.
     has_rtl = any(_is_rtl_letter(char) for char in revealed)
+    before, after = _neighbours(revealed)
     removed: Dict[str, int] = {}
     kept = []
     for index, char in enumerate(revealed):
         if index in protected:
             kept.append(char)
-        elif char == "\u200d" and _joins_emoji(revealed, index):
+        elif char == "\u200d" and _joins_emoji(before[index], after[index]):
             kept.append(char)
-        elif char in ("\u200c", "\u200d") and _joins_script_letters(revealed, index):
+        elif char in ("\u200c", "\u200d") and _joins_script_letters(
+            before[index], after[index]
+        ):
             kept.append(char)
-        elif char in _DIRECTION_MARKS and has_rtl and not _inside_word(revealed, index):
+        elif (
+            char in _DIRECTION_MARKS
+            and has_rtl
+            and not _inside_word(before[index], after[index])
+        ):
             kept.append(char)
         elif char in _SILENT:
             continue
