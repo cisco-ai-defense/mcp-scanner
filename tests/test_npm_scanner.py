@@ -1672,3 +1672,53 @@ def test_redact_argv_masks_sensitive_query_param_names_combined_env(assignment):
     logged = redact_argv_for_logging([assignment])
     assert "abc123" not in logged
     assert "model=x" in logged
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "LLM_BASE_URL=https://proxy.example.com/v1?api%5Fkey=abc123&model=x",
+        "LLM_BASE_URL=https://proxy.example.com/v1?%61pi_key=abc123&model=x",
+    ],
+)
+def test_redact_argv_masks_percent_encoded_query_param_names(assignment):
+    logged = redact_argv_for_logging(["docker", "run", "-e", assignment])
+    assert "abc123" not in logged
+    assert "model=x" in logged
+    assert "***REDACTED***" in logged
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "--env=LLM_BASE_URL=https://proxy.example.com/v1?api%5Fkey=abc123&model=x",
+        "--env=LLM_BASE_URL=https://proxy.example.com/v1?%61pi_key=abc123&model=x",
+    ],
+)
+def test_redact_argv_masks_percent_encoded_query_param_names_combined_env(
+    assignment,
+):
+    logged = redact_argv_for_logging([assignment])
+    assert "abc123" not in logged
+    assert "model=x" in logged
+    assert "***REDACTED***" in logged
+
+
+def test_redact_argv_masks_bare_url_value():
+    """A bare argv value (no "=") can still carry URL credentials."""
+    logged = redact_argv_for_logging(
+        ["--version", "https://user:pass123@proxy.example.com/x"]
+    )
+    assert "pass123" not in logged
+    assert "user" not in logged
+    assert "proxy.example.com/x" in logged
+
+
+def test_redact_argv_masks_bare_url_with_sensitive_query():
+    logged = redact_argv_for_logging(
+        ["--version", "https://user:pass123@proxy.example.com/x?token=abc123"]
+    )
+    assert "pass123" not in logged
+    assert "abc123" not in logged
+    assert "user" not in logged
+    assert "proxy.example.com/x" in logged

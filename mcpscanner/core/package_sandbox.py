@@ -58,7 +58,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Iterable, Iterator, Optional, Sequence
-from urllib.parse import ParseResult, urlparse
+from urllib.parse import ParseResult, unquote_plus, urlparse
 
 import httpx
 
@@ -114,7 +114,11 @@ _SENSITIVE_ENV_SUBSTRINGS = (
 # one) but stop at the path, query and fragment boundaries so a ``@`` in the
 # query string is never mistaken for userinfo.
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]+@")
-_URL_QUERY_PARAM_RE = re.compile(r"([?&])([A-Za-z0-9_.\-]+)=([^&\s#]+)")
+_URL_QUERY_PARAM_RE = re.compile(r"([?&])([A-Za-z0-9_.%\-]+)=([^&\s#]+)")
+# Only a plain name may be treated as the KEY in KEY=VALUE. Anything else
+# (notably a URL, whose text before the first "=" can contain a sensitive
+# substring such as "?token") must fall through to URL masking instead.
+_PLAIN_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
 
 
 logger = logging.getLogger(__name__)
@@ -176,22 +180,30 @@ def _redact_argv_piece(piece: str) -> Optional[str]:
       starts with ``-``), so a future caller switching to the
       ``--opt=...`` style can't silently start leaking keys.
     """
-    if "=" not in piece:
-        return None
+    # URL credentials can appear in any piece, including a bare value with
+    # no "=" at all (for example a --version string that is a URL), so URL
+    # masking runs first on every piece.
+    url_redacted = _redact_url_credentials(piece)
     if piece.startswith("-"):
-        # ``--env=KEY=VALUE`` → strip the option, re-examine the remainder.
+        # ``--env=KEY=VALUE``: strip the option, re-examine the remainder.
         option, _, remainder = piece.partition("=")
         if "=" in remainder:
             key, _, value = remainder.partition("=")
-            if value and _is_sensitive_env_name(key):
+            if (
+                value
+                and _PLAIN_ENV_NAME_RE.match(key)
+                and _is_sensitive_env_name(key)
+            ):
                 return f"{option}={key}=***REDACTED***"
-        redacted = _redact_url_credentials(piece)
-        return redacted if redacted != piece else None
-    key, _, value = piece.partition("=")
-    if value and _is_sensitive_env_name(key):
-        return f"{key}=***REDACTED***"
-    redacted = _redact_url_credentials(piece)
-    return redacted if redacted != piece else None
+    elif "=" in piece:
+        key, _, value = piece.partition("=")
+        if (
+            value
+            and _PLAIN_ENV_NAME_RE.match(key)
+            and _is_sensitive_env_name(key)
+        ):
+            return f"{key}=***REDACTED***"
+    return url_redacted if url_redacted != piece else None
 
 
 def _redact_url_credentials(piece: str) -> str:
@@ -201,8 +213,10 @@ def _redact_url_credentials(piece: str) -> str:
     def _mask_param(match: "re.Match[str]") -> str:
         # Query parameter names follow the same sensitive-name policy as
         # environment names, so client_secret, refresh_token and x-api-key
-        # are masked while unrelated parameters stay visible.
-        if _is_sensitive_env_name(match.group(2)):
+        # are masked while unrelated parameters stay visible. Percent-encoded
+        # spellings (api%5Fkey, %61pi_key) decode to the same name, so decode
+        # before checking while preserving the original spelling in output.
+        if _is_sensitive_env_name(unquote_plus(match.group(2))):
             return f"{match.group(1)}{match.group(2)}=***REDACTED***"
         return match.group(0)
 
