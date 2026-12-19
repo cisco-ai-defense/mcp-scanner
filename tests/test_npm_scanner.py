@@ -1558,3 +1558,61 @@ def test_npm_package_name_validation_rejects_invalid():
     scanner = NPMPackageScanner(use_docker=False)
     with pytest.raises(NPMScanError, match="invalid npm package name"):
         scanner.scan_package("-bad")
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "AUTHORIZATION=Bearer abc123",
+        "COOKIE=session=abc123",
+        "PRIVATE_KEY=abc123",
+        "AWS_ACCESS_KEY_ID=AKIA123",
+        "APIKEY=abc123",
+        "X-API-KEY=abc123",
+        "LLM_API_KEY=abc123",
+    ],
+)
+def test_redact_argv_masks_common_credential_env_names(assignment):
+    """Credential env names beyond *_API_KEY/*_TOKEN must not reach DEBUG logs."""
+    logged = redact_argv_for_logging(["docker", "run", "-e", assignment])
+    assert "abc123" not in logged
+    assert "AKIA123" not in logged
+    assert "***REDACTED***" in logged
+
+
+def test_redact_argv_masks_url_userinfo_in_base_url():
+    """LLM_BASE_URL is passed via -e; embedded proxy credentials stay masked."""
+    logged = redact_argv_for_logging(
+        [
+            "docker",
+            "run",
+            "-e",
+            "LLM_BASE_URL=https://user:pass123@proxy.example.com/v1",
+        ]
+    )
+    assert "pass123" not in logged
+    assert "user" not in logged
+    assert "proxy.example.com/v1" in logged
+
+
+def test_redact_argv_masks_credential_query_param_in_combined_env():
+    logged = redact_argv_for_logging(
+        ["--env=LLM_BASE_URL=https://proxy.example.com/v1?api_key=abc123&model=x"]
+    )
+    assert "abc123" not in logged
+    assert "model=x" in logged
+
+
+def test_redact_argv_keeps_non_sensitive_values():
+    logged = redact_argv_for_logging(
+        [
+            "docker",
+            "run",
+            "-e",
+            "LLM_MODEL=gpt-4o-mini",
+            "-e",
+            "LLM_BASE_URL=https://proxy.example.com/v1",
+        ]
+    )
+    assert "LLM_MODEL=gpt-4o-mini" in logged
+    assert "LLM_BASE_URL=https://proxy.example.com/v1" in logged
