@@ -288,9 +288,9 @@ class ProtocolAnalyzer(BaseAnalyzer):
             ct = resp.headers.get("content-type", "").lower()
             if "text/event-stream" in ct:
                 for line in resp.text.split("\n"):
-                    if line.startswith("data: "):
+                    if line.startswith("data:"):
                         try:
-                            return json.loads(line[6:])
+                            return json.loads(line[5:])
                         except json.JSONDecodeError:
                             continue
             return resp.json()

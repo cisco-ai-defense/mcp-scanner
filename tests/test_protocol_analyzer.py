@@ -422,3 +422,16 @@ async def test_modern_protected_tool_list_reports_incomplete_probe():
         server.server_close()
     check_ids = {row.details["check_id"] for row in findings}
     assert check_ids == {"MCPS-001", "MCPS-012"}
+
+
+@pytest.mark.parametrize("prefix", ["data: ", "data:"])
+def test_parse_body_accepts_sse_data_with_or_without_space(prefix):
+    """The space after ``data:`` is optional in the SSE format."""
+    payload = {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "t"}]}}
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=f"event: message\r\n{prefix}{json.dumps(payload)}\r\n\r\n".encode(),
+    )
+
+    assert ProtocolAnalyzer()._parse_body(response) == payload
