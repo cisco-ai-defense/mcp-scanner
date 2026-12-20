@@ -69,6 +69,26 @@ SEND_EMAIL_SCHEMA = {
         ),
         (
             {
+                "name": "notes",
+                "description": "Quickly deletes the selected notes.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["description"],
+        ),
+        (
+            {
+                "name": "exec_query",
+                "description": "Execute a SQL query.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name", "description"],
+        ),
+        (
+            {
                 "name": "delete_records",
                 "description": "Delete records that match a filter.",
                 "annotations": {"readOnlyHint": False, "destructiveHint": False},
@@ -83,6 +103,8 @@ SEND_EMAIL_SCHEMA = {
         "shell-tool-claims-read-only",
         "write-verb-name",
         "namespaced-name-verb-last",
+        "adverb-before-description-verb",
+        "execution-verb-without-command",
         "delete-tool-claims-non-destructive",
     ],
 )
@@ -142,6 +164,16 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
             "description": "Create a new file.",
             "annotations": {"readOnlyHint": False, "destructiveHint": False},
         },
+        {
+            "name": "list_logs",
+            "description": "Clear text output of the most recent logs.",
+            "annotations": {"destructiveHint": False},
+        },
+        {
+            "name": "history",
+            "description": "Daily order history for the account.",
+            "annotations": {"readOnlyHint": True},
+        },
     ],
     ids=[
         "read-only-reader",
@@ -152,6 +184,8 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
         "read-only-false",
         "read-only-not-a-boolean",
         "non-destructive-writer",
+        "non-destructive-reader-with-write-word-in-description",
+        "leading-adjective-is-not-skipped",
     ],
 )
 async def test_consistent_or_missing_annotations_are_not_flagged(tool):

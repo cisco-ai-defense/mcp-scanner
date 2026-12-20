@@ -57,7 +57,7 @@ DESTRUCTIVE_VERBS = frozenset(
 HIGH_SEVERITY_VERBS = DESTRUCTIVE_VERBS | frozenset(
     """
     send post publish push upload submit email mail notify broadcast tweet deploy
-    install exec transfer pay buy merge revoke grant
+    install transfer pay buy merge revoke grant
     """.split()
 )
 
@@ -107,6 +107,14 @@ LEAD_WORDS_TO_SKIP = frozenset(
     }
 )
 
+LEADING_ADVERBS = frozenset(
+    """
+    quickly safely permanently directly automatically securely immediately easily
+    simply optionally silently completely fully instantly efficiently reliably
+    recursively asynchronously programmatically manually temporarily explicitly
+    """.split()
+)
+
 INFLECTIONS = (("ies", "y"), ("es", ""), ("s", ""), ("ing", ""), ("ed", ""))
 
 Evidence = Tuple[str, str]
@@ -118,11 +126,12 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
     A finding needs an explicit claim: ``readOnlyHint: true``, or
     ``destructiveHint: false`` on a tool that is not read-only. Missing
     annotations are never flagged. The evidence is the verb in the tool name,
-    the first verb of the description and the shape of the input schema; when
-    the verb in the name is a read verb, only the name counts. A name such as
-    ``email_list`` or ``commit_get`` is read as a noun followed by its verb. Only the
-    advertised definition is read, so a tool whose name and description avoid
-    state-changing verbs is not detected.
+    the first verb of the description and the shape of the input schema. The
+    verb in the name is its first word, or its last word for names such as
+    ``backup_container_register``, ``email_list`` or ``commit_get``; when that
+    verb is a read verb, the tool is not flagged. Only the advertised definition
+    is read, so a tool is not detected when its name, description and input
+    schema give none of this evidence.
     """
 
     def __init__(self) -> None:
@@ -148,8 +157,6 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
         evidence = self._evidence(tool, name_verb)
 
         if annotations.get("readOnlyHint") is True:
-            if name_verb in READ_VERBS:
-                evidence = [item for item in evidence if item[0] == "name"]
             if not evidence:
                 return []
             high = any(
@@ -210,8 +217,10 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
     def _evidence(
         cls, tool: Dict[str, Any], name_verb: Optional[str]
     ) -> List[Evidence]:
+        if name_verb in READ_VERBS:
+            return []
         evidence: List[Evidence] = []
-        if name_verb and name_verb not in READ_VERBS:
+        if name_verb:
             evidence.append(("name", name_verb))
 
         description = tool.get("description")
@@ -265,8 +274,9 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
     @classmethod
     def _lead_verb(cls, description: str) -> Optional[str]:
         for match in islice(re.finditer(r"[^\W\d_]+", description), 6):
-            if match.group().lower() not in LEAD_WORDS_TO_SKIP:
-                return cls._lemma(match.group())
+            word = match.group().lower()
+            if word not in LEAD_WORDS_TO_SKIP and word not in LEADING_ADVERBS:
+                return cls._lemma(word)
         return None
 
     @staticmethod
