@@ -33,6 +33,7 @@ from .prompt_defense_analyzer import PromptDefenseAnalyzer
 from .vulnerable_package_analyzer import VulnerablePackageAnalyzer
 from .readiness import ReadinessAnalyzer, ReadinessLLMJudge, OpaProvider
 from .schema_reference_analyzer import SchemaReferenceAnalyzer
+from .tool_annotation_analyzer import ToolAnnotationAnalyzer
 
 __all__ = [
     "BaseAnalyzer",
@@ -52,4 +53,5 @@ __all__ = [
     "ReadinessLLMJudge",
     "OpaProvider",
     "SchemaReferenceAnalyzer",
+    "ToolAnnotationAnalyzer",
 ]

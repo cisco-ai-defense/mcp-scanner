@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .base import BaseAnalyzer, SecurityFinding
 from .readiness.readiness_analyzer import ReadinessAnalyzer
 from .schema_reference_analyzer import SchemaReferenceAnalyzer
+from .tool_annotation_analyzer import ToolAnnotationAnalyzer
 from ..models import AnalyzerEnum
 from ...utils.logging_config import get_logger
 
@@ -198,14 +199,23 @@ class StaticAnalyzer:
     def _content_analyzers(self) -> List[BaseAnalyzer]:
         """Analyzers that read a piece of text (description, parameters, ...).
 
-        The readiness analyzer checks a whole tool definition instead, so it
-        is run once per tool by ``scan_tools_file`` and not on each piece.
+        The readiness and tool annotation analyzers check a whole tool
+        definition instead, so they are run once per tool by
+        ``scan_tools_file`` and not on each piece.
         """
-        return [a for a in self.analyzers if not isinstance(a, ReadinessAnalyzer)]
+        return [
+            a
+            for a in self.analyzers
+            if not isinstance(a, (ReadinessAnalyzer, ToolAnnotationAnalyzer))
+        ]
 
     def _tool_definition_analyzers(self) -> List[BaseAnalyzer]:
-        """Analyzers that check a complete tool definition (readiness)."""
-        return [a for a in self.analyzers if isinstance(a, ReadinessAnalyzer)]
+        """Analyzers that check a complete tool definition (readiness, annotations)."""
+        return [
+            a
+            for a in self.analyzers
+            if isinstance(a, (ReadinessAnalyzer, ToolAnnotationAnalyzer))
+        ]
 
     async def _analyze_content(
         self,
@@ -363,9 +373,9 @@ class StaticAnalyzer:
                 )
                 all_findings.extend(params_findings)
 
-            # Readiness checks the whole definition (description, schema,
-            # annotations) in one go, so it runs once per tool rather than on
-            # each piece of text above.
+            # Readiness and annotation checks read the whole definition
+            # (description, schema, annotations) in one go, so they run once
+            # per tool rather than on each piece of text above.
             definition_analyzers = self._tool_definition_analyzers()
             if definition_analyzers:
                 definition_context = {

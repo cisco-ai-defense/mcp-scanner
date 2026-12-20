@@ -36,6 +36,7 @@ from mcpscanner.config.config import Config
 from mcpscanner.core.analyzers.api_analyzer import ApiAnalyzer
 from mcpscanner.core.analyzers.base import BaseAnalyzer, SecurityFinding
 from mcpscanner.core.analyzers.meta_analyzer import MetaAnalysisResult
+from mcpscanner.core.analyzers.tool_annotation_analyzer import ToolAnnotationAnalyzer
 from mcpscanner.core.analyzers.yara_analyzer import YaraAnalyzer
 from mcpscanner.core.models import (
     AnalyzerEnum,
@@ -69,6 +70,7 @@ def _scanner(api_analyzer=None, yara_analyzer=None):
     scanner._llm_analyzer = None
     scanner._readiness_analyzer = None
     scanner._prompt_defense_analyzer = None
+    scanner._annotation_analyzer = ToolAnnotationAnalyzer()
     scanner._custom_analyzers = []
     return scanner
 

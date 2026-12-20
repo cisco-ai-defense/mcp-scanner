@@ -96,7 +96,9 @@ that unauthenticated callers can invoke them. A protected endpoint may require
 separate authorized testing to assess its behavior after authentication.
 
 The opt-in `schema` analyzer classifies nested `$ref` values in advertised
-tool input and output schemas. Use `--analyzers schema` to run this check,
+tool input and output schemas, and reports tools whose `readOnlyHint: true`
+or `destructiveHint: false` annotation is contradicted by their name,
+description or input schema. Use `--analyzers schema` to run these checks,
 including with the `static --tools` mode. See
 [MCP 2.0 threat coverage](docs/mcp-2-threat-coverage.md)
 for the scan-time and runtime boundary.

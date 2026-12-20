@@ -80,6 +80,7 @@ from .analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from .analyzers.prompt_defense_analyzer import PromptDefenseAnalyzer
 from .analyzers.readiness import ReadinessAnalyzer
 from .analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from .analyzers.tool_annotation_analyzer import ToolAnnotationAnalyzer
 from .analyzers.static_analyzer import _extract_html_text_if_needed
 from .auth import (
     Auth,
@@ -234,6 +235,7 @@ class Scanner:
         # Prompt defense analyzer always available (pure regex, no API keys needed)
         self._prompt_defense_analyzer = PromptDefenseAnalyzer()
         self._schema_analyzer = SchemaReferenceAnalyzer()
+        self._annotation_analyzer = ToolAnnotationAnalyzer()
         # P1-3 fix: construct MetaAnalyzer once at __init__ under the same gate
         # used by LLM/Behavioral. The previous lazy-init path
         # (_validate_analyzer_requirements) was a method named "validate" that
@@ -1633,6 +1635,12 @@ class Scanner:
                     tool_json, {"tool_name": name, "content_type": "parameters"}
                 )
                 all_findings.extend(schema_findings)
+                all_findings.extend(
+                    await self._annotation_analyzer.analyze(
+                        tool_json,
+                        {"tool_name": name, "content_type": "tool_definition"},
+                    )
+                )
                 successful_analyzers.append(AnalyzerEnum.SCHEMA)
             except Exception as e:
                 self._record_analyzer_error(analyzer_errors, "SCHEMA", "parameters", e)
