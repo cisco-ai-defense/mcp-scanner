@@ -349,8 +349,39 @@ class TestApiAnalyzer:
 
         findings = await analyzer.analyze(content)
 
-        # Should handle missing classifications gracefully
-        assert findings == []
+        # An unsafe verdict must stay visible without a classification
+        assert len(findings) == 1
+        assert findings[0].severity == "UNKNOWN"
+        assert findings[0].threat_category == "N/A"
+
+    @respx.mock
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("classifications", [[], None])
+    async def test_analyze_unsafe_without_classifications(
+        self, analyzer, classifications
+    ):
+        """An unsafe verdict with no classification still creates a finding."""
+        respx.post("https://test.api.com/api/v1/inspect/chat").mock(
+            return_value=httpx.Response(
+                200, json={"is_safe": False, "classifications": classifications}
+            )
+        )
+
+        assert len(await analyzer.analyze("Test content")) == 1
+
+    @respx.mock
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "reply", [{}, {"message": "error"}, {"is_safe": None}, {"is_safe": "false"}, []]
+    )
+    async def test_analyze_reply_without_verdict(self, analyzer, reply):
+        """A reply without a boolean is_safe is an error, not a safe verdict."""
+        respx.post("https://test.api.com/api/v1/inspect/chat").mock(
+            return_value=httpx.Response(200, json=reply)
+        )
+
+        with pytest.raises(ValueError, match="no is_safe verdict"):
+            await analyzer.analyze("Test content")
 
     @respx.mock
     @pytest.mark.asyncio

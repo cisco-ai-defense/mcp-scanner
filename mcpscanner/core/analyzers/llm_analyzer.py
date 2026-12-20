@@ -355,22 +355,29 @@ class LLMAnalyzer(BaseAnalyzer):
     def _create_findings_from_threat_analysis(
         self, analysis_result: Dict[str, Any], tool_name: str
     ) -> List[SecurityFinding]:
-        """Create security findings from threat analysis."""
+        """Create security findings from threat analysis.
+
+        Raises:
+            ValueError: If the analysis has no verdict.
+        """
         findings = []
 
-        threat_analysis = analysis_result.get("threat_analysis", {})
-        primary_threats = threat_analysis.get("primary_threats", [])
+        threat_analysis = analysis_result.get("threat_analysis") or {}
+        malicious = threat_analysis.get("malicious_content_detected")
+        # Without a verdict the content was not checked, so it must not pass as safe
+        if malicious is None:
+            raise ValueError("LLM response has no malicious_content_detected verdict")
 
-        # Only create findings if malicious content is detected AND primary threats are specified
-        if primary_threats and threat_analysis.get(
-            "malicious_content_detected", False
-        ):
+        if malicious:
+            primary_threats = threat_analysis.get("primary_threats") or ["UNCLASSIFIED"]
             # Generate threat summary for all findings
             display_names = []
             for threat_name in primary_threats:
                 threat_info = LLM_THREAT_MAPPING.get(threat_name)
                 if threat_info:
                     display_names.append(threat_info["threat_type"])
+                else:
+                    display_names.append(threat_name.lower().replace("_", " "))
 
             if len(display_names) == 1:
                 threat_summary = f"Detected 1 threat: {display_names[0]}"
