@@ -48,7 +48,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional, Set, Tuple, Union
 
-from .context_extractor import FunctionContext
+from .context_extractor import (
+    FunctionContext,
+    node_source_segment,
+    split_parser_lines,
+)
 from .parser.python_parser import PythonParser
 from .dataflow.forward_analysis import ForwardDataflowAnalysis
 from .dataflow.treesitter_analysis import TreeSitterDataflowAnalysis
@@ -868,6 +872,10 @@ class NativeAnalyzer:
         self.source_bytes = source_code.encode("utf-8")
         self.file_path = Path(file_path)
         self.lines = source_code.split("\n")
+        # Cached parser-style line boundaries for ``node_source_segment``;
+        # ``ast.get_source_segment`` would re-split the whole module on
+        # every per-function call (quadratic for large files).
+        self._parser_lines = split_parser_lines(source_code)
         self.logger = logging.getLogger(__name__)
         self.language = self._detect_language()
         
@@ -1508,7 +1516,8 @@ class NativeAnalyzer:
         source_kind: str,
         handler_name_hint: Optional[str] = None,
         source_file: Optional[str] = None,
-    ) -> None:
+        description: Optional[str] = None,
+    ) -> FunctionContext:
         """Emit a stub ``FunctionContext`` for an unresolved handler.
 
         Gap 8 design: rather than silently dropping a registration whose
@@ -1518,6 +1527,19 @@ class NativeAnalyzer:
         (``<registration>.unresolved.<kind>``) so consumers can
         distinguish stub contexts from real handlers that just happen to
         have empty bodies.
+
+        ``description`` is the registration call's ``description`` kwarg
+        when present: the tool metadata never appears in the (unavailable)
+        handler's source, so keeping it in the scan-text field lets the
+        behavioral ``--no-alignment`` pattern scan still detect threats
+        hidden in it. The stub stays source-less either way -- scanning
+        the description is not a complete source check.
+
+        Returns the created stub so duplicate registrations can fold
+        their own descriptions into the retained stub (the stub key
+        covers the handler, not the registered name, so the same
+        imported handler registered twice produces one stub whose
+        later registration descriptions would otherwise be dropped).
         """
         name = registered_name or handler_name_hint or "<unresolved>"
         name = _effective_capability_name(registered_name, name, capability)
@@ -1548,7 +1570,10 @@ class NativeAnalyzer:
             # behavioral analyzer / LLM client can show the user where
             # the unresolved handler actually lives.
             ctx.source_file = str(source_file)
+        if description:
+            ctx.decorator_descriptions.append(description)
         out.append(ctx)
+        return ctx
 
     # -------------------------------------------------------------------------
     # Helpers for the new lazy/single-pass paths
@@ -1665,7 +1690,12 @@ class NativeAnalyzer:
         class_methods = self._py_build_class_method_index(tree)
 
         contexts: List[FunctionContext] = []
-        seen: Set["tuple[Any, str]"] = set()
+        # Dedupe registry keyed by capability identity. Each seen key maps
+        # to the context retained for it (``None`` until extraction
+        # succeeds) so a later registration for the same handler can fold
+        # its registration description into the retained context instead
+        # of dropping it with the duplicate.
+        seen: Dict["tuple[Any, str]", Optional[FunctionContext]] = {}
 
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1683,7 +1713,7 @@ class NativeAnalyzer:
             cap_key = (node.lineno, cap_kind)
             if cap_key in seen:
                 continue
-            seen.add(cap_key)
+            seen[cap_key] = None
             try:
                 ctx = self._py_extract_function(node, module_imports)
             except Exception as e:
@@ -1701,6 +1731,7 @@ class NativeAnalyzer:
                     f"Python callee enrichment failed for {node.name!r}: {e}"
                 )
             contexts.append(ctx)
+            seen[cap_key] = ctx
 
         # Gap 8: programmatic registrations.
         # Covers both ``mcp.add_tool(fn)`` and the
@@ -1715,6 +1746,7 @@ class NativeAnalyzer:
             label,
             cap_kind,
             cross_file_path,
+            registration_description,
         ) in self._py_iter_programmatic_registrations(
             tree,
             functions_by_name=functions_by_name,
@@ -1727,35 +1759,63 @@ class NativeAnalyzer:
                 # ``registration.cross_file`` stub like the TS path so
                 # consumers can show the user where the handler lives.
                 stub_key = (("crossfile", cross_file_path, label), cap_kind)
-                if stub_key in seen:
+                retained = seen.get(stub_key)
+                if retained is not None:
+                    # Duplicate registration for the same unresolved
+                    # handler (the stub key covers the handler, not the
+                    # registered name): fold this registration's
+                    # description into the retained stub so the pattern
+                    # scan still sees it. Mirrors the local-handler
+                    # duplicate path below.
+                    if registration_description:
+                        retained.decorator_descriptions.append(
+                            registration_description
+                        )
                     continue
-                seen.add(stub_key)
-                self._append_unresolved_capability(
+                seen[stub_key] = self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
                     registered_name=label,
                     source_kind="registration.cross_file",
                     handler_name_hint=label,
                     source_file=cross_file_path,
+                    description=registration_description,
                 )
                 continue
             if handler_node is None:
                 stub_key = (("unresolved", label), cap_kind)
-                if stub_key in seen:
+                retained = seen.get(stub_key)
+                if retained is not None:
+                    # Duplicate registration for the same unresolved
+                    # handler -- see the cross-file branch above.
+                    if registration_description:
+                        retained.decorator_descriptions.append(
+                            registration_description
+                        )
                     continue
-                seen.add(stub_key)
-                self._append_unresolved_capability(
+                seen[stub_key] = self._append_unresolved_capability(
                     contexts,
                     capability=cap_kind,
                     registered_name=label,
                     source_kind="registration.unresolved",
                     handler_name_hint=label,
+                    description=registration_description,
                 )
                 continue
             cap_key = (handler_node.lineno, cap_kind)
             if cap_key in seen:
+                # Duplicate registration for a handler already extracted
+                # in this file (registered twice, or decorated AND added
+                # programmatically). The second extraction would be
+                # identical, but this registration's description may
+                # differ -- fold it into the retained context so the
+                # pattern scan still sees it. The handler's body
+                # docstring is left unchanged.
+                retained = seen.get(cap_key)
+                if retained is not None and registration_description:
+                    retained.decorator_descriptions.append(registration_description)
                 continue
-            seen.add(cap_key)
+            seen[cap_key] = None
             try:
                 ctx = self._py_extract_function(handler_node, module_imports)
             except Exception as e:
@@ -1765,6 +1825,13 @@ class NativeAnalyzer:
                 )
                 continue
             ctx.decorator_types.append(f"<registration>.{cap_kind}")
+            if registration_description:
+                # The registration kwargs carry tool metadata that never
+                # appears in the handler's source or decorators; keep it in
+                # the scan-text field so text consumers (the behavioral
+                # --no-alignment pattern scan) still see it. The handler's
+                # body docstring is left unchanged.
+                ctx.decorator_descriptions.append(registration_description)
             try:
                 self._py_enrich_capability_with_callees(
                     ctx,
@@ -1778,6 +1845,7 @@ class NativeAnalyzer:
                     f"Python callee enrichment failed for {label!r}: {e}"
                 )
             contexts.append(ctx)
+            seen[cap_key] = ctx
 
         return contexts
 
@@ -2180,7 +2248,7 @@ class NativeAnalyzer:
         cross_file_analyzer: Any = None,
         import_target_map: Optional[Dict[str, List[str]]] = None,
     ) -> List[
-        "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str]]"
+        "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str], str]"
     ]:
         """Iterate programmatic / indirect MCP registration calls (Gap 8).
 
@@ -2200,8 +2268,8 @@ class NativeAnalyzer:
           ``read_resource``/``get_prompt``/etc.).
 
         Returns a list of
-        ``(handler_node_or_None, label, capability, cross_file_path_or_None)``
-        tuples.
+        ``(handler_node_or_None, label, capability, cross_file_path_or_None,
+        description)`` tuples.
 
         * ``handler_node`` non-None — local node, run dataflow on it.
         * ``handler_node`` None and ``cross_file_path`` non-None —
@@ -2211,12 +2279,18 @@ class NativeAnalyzer:
         * Both None — genuinely unresolved (lambda, factory call,
           dynamic attribute, etc.); callers emit a plain unresolved
           stub so downstream consumers still see a registration.
+        * ``description`` — the registration call's ``description`` kwarg
+          (``mcp.add_tool(fn, description="...")`` or
+          ``mcp.tool(description="...")(fn)``), unwrapped to raw text or
+          "" when absent. The metadata lives in the registration call,
+          never in the handler's own source or decorators, so callers
+          carry it into the context's scan-text fields.
         """
         functions_by_name = functions_by_name or {}
         class_methods = class_methods or {}
 
         out: List[
-            "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str]]"
+            "tuple[Optional[Union[ast.FunctionDef, ast.AsyncFunctionDef]], str, str, Optional[str], str]"
         ] = []
 
         for call, enclosing_cls in self._py_walk_calls_with_class_context(
@@ -2224,6 +2298,7 @@ class NativeAnalyzer:
         ):
             kind: Optional[str] = None
             handler_expr: Optional[ast.expr] = None
+            registration_call: Optional[ast.Call] = None
 
             method = self._py_call_method_name(call)
             if (
@@ -2233,6 +2308,9 @@ class NativeAnalyzer:
             ):
                 kind = self._PY_PROGRAMMATIC_METHOD_TO_KIND[method]
                 handler_expr = call.args[0]
+                # ``mcp.add_tool(fn, description="...")`` — the tool
+                # metadata lives in the registration call's kwargs.
+                registration_call = call
             elif isinstance(call.func, ast.Call):
                 # ``<obj>.tool(name='x')(handler)`` — decorator factory
                 # applied to a function/method reference.
@@ -2246,6 +2324,9 @@ class NativeAnalyzer:
                         inner_method
                     ]
                     handler_expr = call.args[0]
+                    # ``mcp.tool(description="...")(handler)`` — the tool
+                    # metadata lives in the factory call's kwargs.
+                    registration_call = call.func
 
             if kind is None or handler_expr is None:
                 continue
@@ -2258,9 +2339,39 @@ class NativeAnalyzer:
                 cross_file_analyzer=cross_file_analyzer,
                 import_target_map=import_target_map,
             )
-            out.append((handler_node, label, kind, cross_file_path))
+            out.append(
+                (
+                    handler_node,
+                    label,
+                    kind,
+                    cross_file_path,
+                    self._py_registration_description(registration_call),
+                )
+            )
 
         return out
+
+    def _py_registration_description(self, call: Optional[ast.Call]) -> str:
+        """Unwrap the ``description`` kwarg of a registration call.
+
+        Programmatic registrations (``mcp.add_tool(fn, description="...")``
+        and ``mcp.tool(description="...")(fn)``) carry tool metadata that
+        never appears in the handler's own source or decorators, so a text
+        scan over the extracted context would miss it. Mirrors the
+        ``_py_extract_function`` decorator handling: string literals are
+        unwrapped with ``ast.literal_eval`` and anything else is kept as
+        raw (unparsed) text.
+        """
+        if call is None:
+            return ""
+        raw = self._py_extract_call_kwargs(call).get("description")
+        if not isinstance(raw, str) or not raw.strip():
+            return ""
+        try:
+            desc = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            desc = raw
+        return desc if isinstance(desc, str) and desc.strip() else ""
 
     def _py_call_method_name(self, call: ast.Call) -> Optional[str]:
         """Return the dotted-leaf method name of an ``ast.Call``."""
@@ -4577,6 +4688,24 @@ class NativeAnalyzer:
                 else:
                     docstring = raw_desc
 
+        # Preserve every decorator description verbatim (uncapped) for
+        # text-scanning consumers: ``_py_extract_call_kwargs`` stores the
+        # unparsed (quoted) source and the override above only applies when
+        # the tool has no body docstring, so unwrap the string literals back
+        # to their raw text. The string-literal lists below are also
+        # length-capped, which would otherwise drop a long description.
+        decorator_descriptions: List[str] = []
+        for _dec_name, params in decorator_params.items():
+            raw_desc = params.get("description")
+            if not isinstance(raw_desc, str):
+                continue
+            try:
+                desc = ast.literal_eval(raw_desc)
+            except (ValueError, SyntaxError):
+                desc = raw_desc
+            if isinstance(desc, str) and desc.strip():
+                decorator_descriptions.append(desc)
+
         # Extract parameters from AST
         parameters = []
         param_names = []
@@ -4745,6 +4874,7 @@ class NativeAnalyzer:
             name=name,
             decorator_types=decorator_types,
             decorator_params=decorator_params,
+            decorator_descriptions=decorator_descriptions,
             docstring=docstring,
             parameters=parameters,
             return_type=return_type,
@@ -4768,6 +4898,12 @@ class NativeAnalyzer:
             env_var_access=[],
             global_writes=global_writes,
             attribute_access=attribute_access,
+            # Raw function source (comments and non-literal code included)
+            # so text-scanning consumers see the complete function body,
+            # mirroring the Tree-sitter extractor. Sliced from the cached
+            # parser line boundaries instead of re-splitting the whole
+            # module per function (``ast.get_source_segment``).
+            source=node_source_segment(self._parser_lines, node),
         )
 
     def _py_get_node_name(self, node: ast.expr) -> str:

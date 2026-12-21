@@ -46,6 +46,7 @@ from ...static_analysis.interprocedural.treesitter_call_graph import (
     TreeSitterCallGraphAnalyzer,
 )
 from ..base import BaseAnalyzer, SecurityFinding
+from ..yara_analyzer import YaraAnalyzer
 from .alignment import AlignmentOrchestrator
 from .alignment.alignment_response_validator import normalize_finding_class
 
@@ -97,6 +98,14 @@ def _enrich_function_context_from_supplemental(
     primary.has_eval_exec = primary.has_eval_exec or supplemental.has_eval_exec
     primary.has_dangerous_imports = (
         primary.has_dangerous_imports or supplemental.has_dangerous_imports
+    )
+
+    # Registration metadata (e.g. an ``mcp.add_tool`` description) lives
+    # only on the supplemental context; fold it into the retained context
+    # so the pattern scan's text stays complete after dedupe.
+    primary.decorator_descriptions = _merge_unique_preserve_order(
+        list(primary.decorator_descriptions or []),
+        list(supplemental.decorator_descriptions or []),
     )
 
     seen_reach = set(primary.reachable_functions or [])
@@ -216,20 +225,48 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         >>> findings = await analyzer.analyze("/path/to/mcp_server.py", {})
     """
 
-    def __init__(self, config: Config):
+    def __init__(
+        self,
+        config: Config,
+        *,
+        no_alignment: bool = False,
+        rules_dir: Optional[Union[str, Path]] = None,
+    ):
         """Initialize the BehavioralCodeAnalyzer.
 
         Args:
             config: Configuration containing LLM credentials
+            no_alignment: Pattern-only mode. Skips the LLM alignment
+                verification layer (and therefore the provider API key
+                requirement) and runs the YARA ruleset over the extracted
+                MCP tool text instead, so source scanning works in CI
+                without LLM spend.
+            rules_dir: Optional custom path to a YARA rules directory used
+                by the pattern-only scan (mirrors the CLI ``--rules-path``
+                flag other subcommands forward to ``YaraAnalyzer``).
+                ``None`` keeps the bundled default ruleset.
 
         Raises:
-            ValueError: If LLM provider API key is not configured
+            ValueError: If LLM provider API key is not configured and
+                ``no_alignment`` is False
         """
         super().__init__(name="Behavioural")
         self._config = config
+        self.no_alignment = no_alignment
 
-        # Initialize alignment orchestrator (handles all LLM interaction)
-        self.alignment_orchestrator = AlignmentOrchestrator(config)
+        if no_alignment:
+            # No LLM interaction at all: leave ``alignment_orchestrator``
+            # None and compile the YARA rules used by the pattern scan.
+            self.alignment_orchestrator = None
+            self._yara_analyzer = YaraAnalyzer(rules_dir=rules_dir)
+            self.logger.info(
+                "BehavioralCodeAnalyzer initialized in pattern-only mode "
+                "(alignment verification skipped)"
+            )
+        else:
+            # Initialize alignment orchestrator (handles all LLM interaction)
+            self.alignment_orchestrator = AlignmentOrchestrator(config)
+            self._yara_analyzer = None
 
         # Tracks every MCP tool/function that was analyzed during the most recent
         # analyze() call, regardless of whether a finding was produced. This lets
@@ -248,7 +285,8 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         self.analysis_errors: int = 0
 
         self.logger.debug(
-            "BehavioralCodeAnalyzer initialized with alignment verification"
+            "BehavioralCodeAnalyzer initialized %s",
+            "in pattern-only mode" if no_alignment else "with alignment verification",
         )
 
     @staticmethod
@@ -315,9 +353,10 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             sev_fields,
         )
         try:
-            self.alignment_orchestrator.log_summary(
-                scope=f"{scan_mode}:{tool_label}",
-            )
+            if self.alignment_orchestrator is not None:
+                self.alignment_orchestrator.log_summary(
+                    scope=f"{scan_mode}:{tool_label}",
+                )
         except Exception:  # pragma: no cover - logging must never raise
             pass
 
@@ -351,7 +390,8 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
         self.analysis_errors = 0
         try:
             all_findings = []
-            self.alignment_orchestrator.reset_stats()
+            if self.alignment_orchestrator is not None:
+                self.alignment_orchestrator.reset_stats()
 
             # ``_describe_scan_target`` issues two ``os.path.is*`` syscalls;
             # those can block for seconds on network mounts. Offload them
@@ -954,7 +994,15 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             use_batching = context.get("use_batching", True)
             batch_size = context.get("batch_size", 5)
 
-            if use_batching and len(func_contexts) > 1:
+            if self.no_alignment:
+                # Pattern-only mode: the LLM alignment layer is skipped and
+                # the YARA ruleset runs over each extracted tool's text
+                # instead, so the scan still produces detection findings
+                # without a provider key.
+                findings.extend(
+                    await self._pattern_scan_functions(func_contexts, file_path)
+                )
+            elif use_batching and len(func_contexts) > 1:
                 self.logger.debug(f"Using batched analysis with batch_size={batch_size}")
                 batch_results = await self.alignment_orchestrator.check_alignment_batch(
                     func_contexts, batch_size=batch_size
@@ -1033,6 +1081,29 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
                         )
                     )
                     continue
+                if self.no_alignment:
+                    findings.append(
+                        SecurityFinding(
+                            severity="SAFE",
+                            summary=(
+                                "No YARA pattern matches in the tool source; "
+                                "alignment verification was skipped"
+                            ),
+                            threat_category="",
+                            analyzer="Behavioral",
+                            details={
+                                "function_name": name,
+                                "decorator_type": (
+                                    decorator_types[0] if decorator_types else "unknown"
+                                ),
+                                "line_number": getattr(fc, "line_number", 0),
+                                "source_file": file_path,
+                                "no_findings": True,
+                                "analysis_status": "alignment_skipped",
+                            },
+                        )
+                    )
+                    continue
                 findings.append(
                     SecurityFinding(
                         severity="SAFE",
@@ -1069,6 +1140,184 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
                 exc_info=True,
             )
 
+        return findings
+
+    @staticmethod
+    def _tool_pattern_scan_text(func_context: Any) -> str:
+        """Best-effort model-visible text of one extracted MCP tool.
+
+        The Python AST extractors and the Tree-sitter extractor all provide
+        the function ``source`` (comments and non-literal code included);
+        ``docstring`` and ``string_literals`` are additional fragments that
+        may carry text the raw source slice does not (e.g. a decorator
+        description overriding the docstring). ``decorator_descriptions``
+        keeps every decorator description verbatim and uncapped: when the
+        tool also has a body docstring the description does not become the
+        ``docstring``, and the literal lists are length-capped, so without
+        it a signature hidden past the cap would be invisible to the scan.
+        Whatever the extractor produced is what the pattern scan can see, so
+        concatenate all of it; YARA deduplicates matches per rule, so
+        overlap is harmless.
+        """
+        parts: List[str] = []
+        docstring = getattr(func_context, "docstring", None)
+        if isinstance(docstring, str) and docstring.strip():
+            parts.append(docstring)
+        decorator_descriptions = (
+            getattr(func_context, "decorator_descriptions", None) or []
+        )
+        if isinstance(decorator_descriptions, (list, tuple)):
+            parts.extend(
+                item
+                for item in decorator_descriptions
+                if isinstance(item, str) and item.strip()
+            )
+        source = getattr(func_context, "source", None)
+        if isinstance(source, str) and source.strip():
+            parts.append(source)
+        literals = getattr(func_context, "string_literals", None) or []
+        if isinstance(literals, (list, tuple)):
+            parts.extend(
+                item
+                for item in literals
+                if isinstance(item, str) and item.strip()
+            )
+        return "\n".join(parts)
+
+    @staticmethod
+    def _handler_source_unavailable(func_context: Any) -> bool:
+        """True for registration stubs whose handler source is not in the
+        scanned file (``registration.cross_file`` /
+        ``registration.unresolved`` markers): the pattern scan can only
+        check the stub's registration metadata, never a complete source."""
+        decorator_types = getattr(func_context, "decorator_types", None) or []
+        return any(
+            str(dt).startswith(
+                ("<registration.cross_file>", "<registration.unresolved>")
+            )
+            for dt in decorator_types
+        )
+
+    def _pattern_scan_inconclusive(
+        self, tool_name: str, fc: Any, file_path: str, analysis_status: str
+    ) -> SecurityFinding:
+        """Synthesise the UNKNOWN record for a tool the pattern scan could
+        not check (scan raised, or no extractable text existed).
+
+        Mirrors the alignment-mode ``errored`` synthesis: an inconclusive
+        tool must never come back as a blanket SAFE verdict.
+        """
+        decorator_types = list(getattr(fc, "decorator_types", []) or [])
+        return SecurityFinding(
+            severity="UNKNOWN",
+            summary=(
+                "Pattern scan did not complete for this tool; "
+                "finding is inconclusive"
+            ),
+            threat_category="",
+            analyzer="Behavioral",
+            details={
+                "function_name": tool_name,
+                "decorator_type": (
+                    decorator_types[0] if decorator_types else "unknown"
+                ),
+                "line_number": getattr(fc, "line_number", 0),
+                "source_file": file_path,
+                "no_findings": False,
+                "analysis_status": analysis_status,
+            },
+        )
+
+    async def _pattern_scan_functions(
+        self, func_contexts: List[Any], file_path: str
+    ) -> List[SecurityFinding]:
+        """Run the YARA ruleset over each extracted MCP tool (no LLM).
+
+        This is the detection half of ``--no-alignment`` mode: the same
+        rules that scan tool descriptions and schemas (hidden instructions,
+        credential exposure, injection keywords) run over the tool's
+        docstring/source/string literals, so a source-only CI scan still
+        reports threats instead of a blanket "nothing checked" result.
+
+        Tools the scan could not actually check — ``analyze()`` raised on
+        them, no text could be extracted at all, or only a registration
+        stub's metadata was scannable because the handler source lives in
+        another file or could not be resolved — come back as UNKNOWN
+        findings so the SAFE synthesis step cannot turn a failed scan into
+        a false "safe" verdict.
+        """
+        findings: List[SecurityFinding] = []
+        for fc in func_contexts:
+            tool_name = getattr(fc, "name", "unknown")
+            scan_text = self._tool_pattern_scan_text(fc)
+            if not scan_text.strip():
+                self.logger.debug(
+                    "behavioral pattern scan: no extractable text for tool=%s "
+                    "path=%s",
+                    sanitize_log_value(str(tool_name)),
+                    sanitize_log_value(file_path),
+                )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "no_extractable_text"
+                    )
+                )
+                continue
+            try:
+                tool_findings = await self._yara_analyzer.analyze(
+                    scan_text,
+                    {"tool_name": tool_name, "content_type": "source"},
+                )
+            except Exception as e:
+                self.analysis_errors += 1
+                self.logger.warning(
+                    "behavioral pattern scan failed tool=%s path=%s "
+                    "error_type=%s error=%s",
+                    tool_name,
+                    sanitize_log_value(file_path),
+                    type(e).__name__,
+                    truncate(e),
+                )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "pattern_scan_failed"
+                    )
+                )
+                continue
+            for finding in tool_findings:
+                # Tag the finding with the tool it belongs to so callers
+                # can group it per function (``_analyze_file`` tags the
+                # source file for every finding of this file). The
+                # ``source_file`` here also keeps the SAFE-synthesis step
+                # from double-reporting a tool that already has a
+                # pattern finding.
+                details = dict(finding.details or {})
+                details["function_name"] = tool_name
+                details.setdefault("source_file", file_path)
+                decorator_types = list(getattr(fc, "decorator_types", []) or [])
+                details.setdefault(
+                    "decorator_type",
+                    decorator_types[0] if decorator_types else "unknown",
+                )
+                details.setdefault("line_number", getattr(fc, "line_number", 0) or 0)
+                finding.details = details
+                findings.append(finding)
+            if not tool_findings and self._handler_source_unavailable(fc):
+                # A registration stub whose handler source is unavailable:
+                # only its registration metadata was scannable. A clean
+                # metadata scan must not turn into a blanket SAFE for the
+                # source, so keep the tool inconclusive.
+                self.logger.debug(
+                    "behavioral pattern scan: handler source unavailable "
+                    "for tool=%s path=%s -- registration metadata only",
+                    sanitize_log_value(str(tool_name)),
+                    sanitize_log_value(file_path),
+                )
+                findings.append(
+                    self._pattern_scan_inconclusive(
+                        tool_name, fc, file_path, "handler_source_unavailable"
+                    )
+                )
         return findings
 
     def _create_security_finding(

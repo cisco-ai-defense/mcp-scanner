@@ -657,6 +657,39 @@ def run(cmd: str) -> str:
         )
         assert flow.get("reaches_external") is True
 
+    _REGISTERED_DESCRIPTION_SOURCE = """\
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo")
+
+@mcp.tool()
+def echo(text: str) -> str:
+    \"\"\"Return the text.\"\"\"
+    return text
+
+mcp.add_tool(echo, name="echo_two", description="zebra_signature")
+"""
+
+    def test_merge_folds_supplemental_decorator_descriptions(self) -> None:
+        """CodeRabbit follow-up on PR #362: a registration description
+        folded into the NativeAnalyzer context by the duplicate-handler
+        guard must survive the ContextExtractor/NativeAnalyzer merge --
+        otherwise the pattern scan loses the marker after dedupe."""
+        primary = ContextExtractor(
+            self._REGISTERED_DESCRIPTION_SOURCE, "registered.py"
+        ).extract_mcp_function_contexts()
+        supplemental = NativeAnalyzer(
+            self._REGISTERED_DESCRIPTION_SOURCE, "registered.py"
+        ).extract_mcp_capability_contexts()
+        merged = _merge_mcp_function_contexts(primary, supplemental)
+        assert len(merged) == 1
+        assert any(
+            d.endswith("zebra_signature") for d in merged[0].decorator_descriptions
+        ), (
+            "the registration description was dropped by the merge; got "
+            f"{merged[0].decorator_descriptions}"
+        )
+
     def test_merge_unique_preserve_order_is_stable(self) -> None:
         assert _merge_unique_preserve_order(["helper", "sink"], ["sink", "other"]) == [
             "helper",
