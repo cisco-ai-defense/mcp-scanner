@@ -111,13 +111,25 @@ _SENSITIVE_ENV_SUBSTRINGS = (
 # ``LLM_BASE_URL`` through ``-e`` and log the argv at DEBUG, so userinfo and
 # credential-bearing query parameters are masked wherever they appear.
 # Greedy across embedded ``@`` characters (an unencoded password may contain
-# one) but stop at the path, query and fragment boundaries so a ``@`` in the
-# query string is never mistaken for userinfo.
-_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]+@")
+# one) and across raw spaces (a misconfigured password containing one must
+# not leak its suffix), but stop at the path, query and fragment boundaries
+# so a ``@`` in the query string is never mistaken for userinfo. The
+# lookbehind plus possessive scheme quantifier keep matching linear: a long
+# hyphenated non-URL value (``a-a-a-...``) cannot restart a scheme attempt
+# after every hyphen and rescan the remaining suffix each time.
+_URL_USERINFO_RE = re.compile(r"(?i)(?<![a-z0-9+.\-])([a-z][a-z0-9+.\-]*+://)[^/?#]+@")
 # Capture the complete query name up to the query delimiters so bracketed
 # spellings (client_secret[]=...) and percent-encoded ones
-# (client_secret%5B%5D=...) are classified whole, not skipped.
-_URL_QUERY_PARAM_RE = re.compile(r"([?&])([^?&#=\s]+)=([^&\s#]+)")
+# (client_secret%5B%5D=...) are classified whole, not skipped. The value
+# spans raw spaces and ``?`` so a sensitive value is masked whole and a
+# nested URL in a non-sensitive value (``callback=https://other?token=...``)
+# is captured for the nested scan below; it still stops at ``&``/``#`` so
+# following parameters stay visible.
+_URL_QUERY_PARAM_RE = re.compile(r"([?&])([^?&#=\s]+)=([^&#]+)")
+# A credential assignment nested inside another value may also appear at the
+# start of the value or after whitespace/``;`` once percent-decoding has
+# turned ``%3Ftoken%3D...`` back into ``?token=...`` form.
+_NESTED_PARAM_RE = re.compile(r"(?:^|(?<=[\s;]))([^?&#=;\s]+)=([^&#]*)")
 # Only a plain name may be treated as the KEY in KEY=VALUE. Anything else
 # (notably a URL, whose text before the first "=" can contain a sensitive
 # substring such as "?token") must fall through to URL masking instead.
@@ -221,9 +233,104 @@ def _redact_url_credentials(piece: str) -> str:
         # before checking while preserving the original spelling in output.
         if _is_sensitive_env_name(unquote_plus(match.group(2))):
             return f"{match.group(1)}{match.group(2)}=***REDACTED***"
-        return match.group(0)
+        # A non-sensitive value can still carry a nested credential, raw
+        # (callback=https://other?token=...) or percent-encoded
+        # (callback=https%3A%2F%2Fother%3Ftoken%3D...), so scan inside it
+        # instead of returning it untouched.
+        return (
+            f"{match.group(1)}{match.group(2)}="
+            f"{_redact_nested_value(match.group(3))}"
+        )
 
     return _URL_QUERY_PARAM_RE.sub(_mask_param, redacted)
+
+
+def _redact_nested_value(value: str) -> str:
+    """Mask credentials nested inside a non-sensitive parameter value."""
+    ranges = _sensitive_ranges(value, depth=0)
+    if not ranges:
+        return value
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in ranges:
+        pieces.append(value[cursor:start])
+        pieces.append("***REDACTED***")
+        cursor = end
+    pieces.append(value[cursor:])
+    return "".join(pieces)
+
+
+def _sensitive_ranges(text: str, depth: int) -> list[tuple[int, int]]:
+    """Return merged ``(start, end)`` ranges of credential values in text.
+
+    Covers URL userinfo, sensitive query parameters, assignments at the
+    start of a value or after whitespace, and the same shapes hidden behind
+    percent-encoding. Recursion is depth-capped; anything still nested past
+    the cap is masked whole rather than left to leak.
+    """
+    if depth > 5:
+        return [(0, len(text))] if text else []
+    ranges: list[tuple[int, int]] = []
+    for match in _URL_USERINFO_RE.finditer(text):
+        # Keep the scheme and the trailing @, mask the userinfo between.
+        ranges.append((match.end(1), match.end() - 1))
+    for pattern in (_URL_QUERY_PARAM_RE, _NESTED_PARAM_RE):
+        for match in pattern.finditer(text):
+            name = match.group(2) if pattern is _URL_QUERY_PARAM_RE else match.group(1)
+            value_group = 3 if pattern is _URL_QUERY_PARAM_RE else 2
+            value = match.group(value_group)
+            if _is_sensitive_env_name(unquote_plus(name)):
+                if value:
+                    ranges.append(match.span(value_group))
+            elif value:
+                offset = match.start(value_group)
+                ranges.extend(
+                    (offset + start, offset + end)
+                    for start, end in _sensitive_ranges(value, depth + 1)
+                )
+    decoded, spans = _percent_decode_with_spans(text)
+    if decoded != text:
+        for start, end in _sensitive_ranges(decoded, depth + 1):
+            if end > start:
+                ranges.append((spans[start][0], spans[end - 1][1]))
+    return _merge_ranges(ranges)
+
+
+def _percent_decode_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Percent-decode ``text``, mapping each decoded char to its source span.
+
+    Bytes are mapped one-to-one through latin-1; only ASCII structure
+    (delimiters and parameter names) matters for classification, and the
+    span map lets a credential found in the decoded text be masked in the
+    original encoded spelling.
+    """
+    decoded_chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(text):
+        if (
+            text[index] == "%"
+            and index + 2 < len(text)
+            and all(char in "0123456789abcdefABCDEF" for char in text[index + 1 : index + 3])
+        ):
+            decoded_chars.append(chr(int(text[index + 1 : index + 3], 16)))
+            spans.append((index, index + 3))
+            index += 3
+        else:
+            decoded_chars.append(text[index])
+            spans.append((index, index + 1))
+            index += 1
+    return "".join(decoded_chars), spans
+
+
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _is_sensitive_env_name(name: str) -> bool:

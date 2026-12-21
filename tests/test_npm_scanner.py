@@ -1764,3 +1764,61 @@ def test_redact_argv_masks_bracketed_query_param_names_bare_url(url):
     assert "abc123" not in logged
     assert "model=x" in logged
     assert "***REDACTED***" in logged
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "LLM_BASE_URL=", "--env=LLM_BASE_URL="],
+)
+@pytest.mark.parametrize(
+    "callback",
+    [
+        # Nested credential in a raw callback URL.
+        "https://proxy.example.com/v1?callback=https://other.example.com?token=abc123&model=x",
+        # Same, percent-encoded so no raw ?, & or = appears in the value.
+        "https://proxy.example.com/v1?callback=https%3A%2F%2Fother.example.com%3Ftoken%3Dabc123&model=x",
+    ],
+)
+def test_redact_argv_masks_nested_callback_credentials(prefix, callback):
+    """A non-sensitive outer parameter must not shield a nested token."""
+    logged = redact_argv_for_logging([f"{prefix}{callback}"])
+    assert "abc123" not in logged
+    assert "model=x" in logged
+    assert "***REDACTED***" in logged
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "LLM_BASE_URL=", "--env=LLM_BASE_URL="],
+)
+def test_redact_argv_masks_sensitive_query_value_with_raw_space(prefix):
+    """Text after a raw space in a sensitive value is masked with it."""
+    url = "https://proxy.example.com/v1?token=alpha beta&model=x"
+    logged = redact_argv_for_logging([f"{prefix}{url}"])
+    assert "alpha" not in logged
+    assert "beta" not in logged
+    assert "model=x" in logged
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "LLM_BASE_URL=", "--env=LLM_BASE_URL="],
+)
+def test_redact_argv_masks_userinfo_password_with_raw_space(prefix):
+    url = "https://user:alpha beta@proxy.example.com/v1"
+    logged = redact_argv_for_logging([f"{prefix}{url}"])
+    assert "alpha" not in logged
+    assert "beta" not in logged
+    assert "proxy.example.com/v1" in logged
+
+
+def test_redact_argv_long_hyphenated_value_is_not_quadratic():
+    """Scheme matching must not retry after every hyphen in a long value."""
+    import time
+
+    value = "a-" * 32000 + "a"
+    start = time.perf_counter()
+    logged = redact_argv_for_logging(["--version", value])
+    elapsed = time.perf_counter() - start
+    assert value in logged
+    assert elapsed < 1.0
