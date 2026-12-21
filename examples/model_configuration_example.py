@@ -63,27 +63,24 @@ async def demo_different_models():
             "temperature": 0.1,
         },
         {
-            "name": "GPT-4 Turbo",
-            "model": "gpt-4-turbo",
+            "name": "GPT-5.2",
+            "model": "gpt-5.2",
             "max_tokens": 1500,
-            "temperature": 0.2,
         },
         {
-            "name": "Claude-3 Opus",
-            "model": "claude-3-opus-20240229",
-            "max_tokens": 1000,
-            "temperature": 0.1,
+            "name": "Claude Opus 5.5",
+            "model": "claude-opus-5-5",
+            "max_tokens": 8000,
         },
         {
-            "name": "Claude-3 Sonnet",
-            "model": "claude-3-sonnet-20240229",
-            "max_tokens": 1000,
-            "temperature": 0.1,
+            "name": "Claude Sonnet 5.5",
+            "model": "claude-sonnet-5-5",
+            "max_tokens": 8000,
         },
         {
-            "name": "Gemini Pro",
-            "model": "gemini-pro",
-            "max_tokens": 1000,
+            "name": "Gemini 3.8 Flash",
+            "model": "gemini/gemini-3.8-flash",
+            "max_tokens": 8000,
             "temperature": 0.1,
         },
     ]
@@ -92,7 +89,8 @@ async def demo_different_models():
         print(f"\n🧠 Test {i}: {model_config['name']}")
         print(f"   Model: {model_config['model']}")
         print(f"   Max Tokens: {model_config['max_tokens']}")
-        print(f"   Temperature: {model_config['temperature']}")
+        if "temperature" in model_config:
+            print(f"   Temperature: {model_config['temperature']}")
 
         try:
             # Create config with specific model
@@ -100,7 +98,7 @@ async def demo_different_models():
                 llm_provider_api_key=llm_api_key,
                 llm_model=model_config["model"],
                 llm_max_tokens=model_config["max_tokens"],
-                llm_temperature=model_config["temperature"],
+                llm_temperature=model_config.get("temperature"),
             )
 
             # Create analyzer with the configured model
@@ -175,9 +173,8 @@ async def demo_scanner_with_custom_model():
     # Create config with custom model settings
     config = Config(
         llm_provider_api_key=llm_api_key,
-        llm_model="gpt-4-turbo",  # Use GPT-4 Turbo instead of default model
+        llm_model="gpt-5.2",  # Use GPT-5.2 instead of default model
         llm_max_tokens=1500,  # Increase token limit
-        llm_temperature=0.2,  # Slightly higher temperature for more creativity
         llm_base_url=None,  # Optional: Custom endpoint
         llm_api_version=None,  # Optional: API version
     )
@@ -187,7 +184,6 @@ async def demo_scanner_with_custom_model():
 
     print(f"   🧠 Model: {config.llm_model}")
     print(f"   🎛️  Max Tokens: {config.llm_max_tokens}")
-    print(f"   🌡️  Temperature: {config.llm_temperature}")
     print("   📡 Ready to scan MCP servers with custom model!")
 
 
