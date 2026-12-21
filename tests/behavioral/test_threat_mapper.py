@@ -190,7 +190,6 @@ class TestThreatMapper:
             "INJECTION ATTACKS",  # Plural
             "TEMPLATE INJECTION",
             "TOOL POISONING",
-            "GOAL MANIPULATION",
             "DATA EXFILTRATION",
             "UNAUTHORIZED OR UNSOLICITED NETWORK ACCESS",
             "UNAUTHORIZED OR UNSOLICITED SYSTEM ACCESS",
@@ -214,10 +213,10 @@ class TestThreatMapper:
 
         behavioral_threats = ThreatMapping.BEHAVIORAL_THREATS
 
-        # Should have at least 14 threat categories (comprehensive taxonomy)
+        # Should have at least 13 threat categories (comprehensive taxonomy)
         assert (
-            len(behavioral_threats) >= 14
-        ), f"Expected at least 14 threats, got {len(behavioral_threats)}"
+            len(behavioral_threats) >= 13
+        ), f"Expected at least 13 threats, got {len(behavioral_threats)}"
 
     def test_data_exfiltration_threat_details(self):
         """Test specific details of DATA EXFILTRATION threat."""

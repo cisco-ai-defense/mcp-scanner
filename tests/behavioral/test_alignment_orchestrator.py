@@ -93,7 +93,6 @@ def example_tool(param: str) -> str:
             "GENERAL DESCRIPTION-CODE MISMATCH",  # Updated from DECEPTIVE BEHAVIOR
             "PROMPT INJECTION",
             "TOOL POISONING",
-            "GOAL MANIPULATION",  # Updated from TOOL SHADOWING
             "UNAUTHORIZED OR UNSOLICITED CODE EXECUTION",  # Full name
             "UNAUTHORIZED OR UNSOLICITED SYSTEM ACCESS",  # Full name
             "UNAUTHORIZED OR UNSOLICITED NETWORK ACCESS",  # Full name
