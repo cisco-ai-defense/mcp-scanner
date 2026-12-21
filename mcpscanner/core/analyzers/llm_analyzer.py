@@ -220,21 +220,16 @@ class LLMAnalyzer(BaseAnalyzer):
             )
             prompt_injection_detected = True
 
-        # Create the updated protection rules with randomized delimiters
-        updated_protection_rules = self._protection_rules.replace(
-            "<!---UNTRUSTED_INPUT_START--->", start_tag
-        ).replace("<!---UNTRUSTED_INPUT_END--->", end_tag)
+        # Static prefix (same bytes for every call) so provider prompt caching can
+        # match it. The random delimiter tags appear only in the suffix below.
+        static_prefix = f"{self._protection_rules}\n\n{self._threat_analysis_prompt}"
+        dynamic_suffix = (
+            "\n\nThe untrusted input below is delimited by these randomly generated "
+            "tags. They stand in for the generic UNTRUSTED_INPUT tags above.\n"
+            f"{start_tag}\n{analysis_content}\n{end_tag}\n"
+        )
 
-        prompt = f"""{updated_protection_rules}
-
-        {self._threat_analysis_prompt}
-
-        {start_tag}
-        {analysis_content}
-        {end_tag}
-        """
-
-        return prompt.strip(), prompt_injection_detected
+        return static_prefix + dynamic_suffix, prompt_injection_detected
 
     @staticmethod
     def _completion_text(response: Any) -> str:
