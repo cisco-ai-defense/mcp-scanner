@@ -215,6 +215,7 @@ class TestLLMAnalyzer:
             {"threat_analysis": None},
             {"threat_analysis": {}},
             {"threat_analysis": {"primary_threats": ["PROMPT INJECTION"]}},
+            {"threat_analysis": {"malicious_content_detected": "false"}},
         ],
     )
     async def test_analyze_reply_without_verdict(self, reply):
@@ -233,7 +234,7 @@ class TestLLMAnalyzer:
 
         assert [f.threat_category for f in findings] == ["ANALYZER INFRASTRUCTURE"]
 
-    @pytest.mark.parametrize("primary_threats", [[], None])
+    @pytest.mark.parametrize("primary_threats", [[], None, ["SAFE"]])
     def test_create_findings_malicious_without_named_threat(self, primary_threats):
         """A malicious verdict stays visible when the model names no threat."""
         analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))

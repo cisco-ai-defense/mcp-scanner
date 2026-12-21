@@ -365,11 +365,15 @@ class LLMAnalyzer(BaseAnalyzer):
         threat_analysis = analysis_result.get("threat_analysis") or {}
         malicious = threat_analysis.get("malicious_content_detected")
         # Without a verdict the content was not checked, so it must not pass as safe
-        if malicious is None:
+        if not isinstance(malicious, bool):
             raise ValueError("LLM response has no malicious_content_detected verdict")
 
         if malicious:
-            primary_threats = threat_analysis.get("primary_threats") or ["UNCLASSIFIED"]
+            primary_threats = [
+                name
+                for name in threat_analysis.get("primary_threats") or []
+                if name != "SAFE"
+            ] or ["UNCLASSIFIED"]
             # Generate threat summary for all findings
             display_names = []
             for threat_name in primary_threats:
@@ -398,10 +402,6 @@ class LLMAnalyzer(BaseAnalyzer):
                     category = threat_name
                     display_name = threat_name.lower().replace("_", " ")
                     severity = "UNKNOWN"
-
-                # Skip creating findings only for explicitly SAFE classifications
-                if category == "SAFE":
-                    continue
 
                 finding = SecurityFinding(
                     severity=severity,
