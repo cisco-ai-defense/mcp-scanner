@@ -20,6 +20,15 @@ rule unicode_tag_smuggling{
         $tag_run = /(\xF3\xA0[\x80\x81][\x80-\xBF]){8}/
         // Same characters as JSON escapes (parameter schemas are scanned as JSON)
         $tag_run_escaped = /(\\udb40\\udc[0-7][0-9a-f]){8}/ nocase
+        // The same run, allowing any number of zero-width characters
+        // (U+200B-U+200D, U+2060, U+FEFF) after each tag character, so a
+        // payload split into runs of fewer than eight tag characters is
+        // still caught. Flag emoji hold at most six tag characters and end
+        // in the cancel tag, which is followed by the next flag's base
+        // character rather than a zero-width one, so flags joined by
+        // zero-width characters stay clean.
+        $tag_run_split = /(\xF3\xA0[\x80\x81][\x80-\xBF](\xE2\x80[\x8B-\x8D]|\xE2\x81\xA0|\xEF\xBB\xBF)*){8}/
+        $tag_run_split_escaped = /(\\udb40\\udc[0-7][0-9a-f](\\u(200[bcd]|2060|feff))*){8}/ nocase
 
     condition:
         any of them
