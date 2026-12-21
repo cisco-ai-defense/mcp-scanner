@@ -237,7 +237,9 @@ class LLMAnalyzer(BaseAnalyzer):
     @staticmethod
     def _delimiter_id(content: str) -> str:
         """Return a 32-hex-char delimiter id derived from the untrusted content."""
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
+        return hashlib.sha256(
+            content.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()[:32]
 
     @staticmethod
     def _completion_text(response: Any) -> str:

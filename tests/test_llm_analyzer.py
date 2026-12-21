@@ -379,6 +379,27 @@ class TestLLMAnalyzer:
 
     @pytest.mark.asyncio
     @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
+    async def test_lone_surrogate_in_description_still_analyzed(self, mock_completion):
+        """A lone surrogate must not make prompt building fail before the LLM call."""
+        config = Config(llm_provider_api_key="test-api-key")
+        analyzer = LLMAnalyzer(config)
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps(
+            {"threat_analysis": {"malicious_content_detected": False, "overall_risk": "LOW"}}
+        )
+        mock_completion.return_value = mock_response
+
+        content = "Tool Name: odd_tool\nDescription: bad char \ud800 here\nParameters:\n  No parameters"
+        await analyzer.analyze(content, {"tool_name": "odd_tool"})
+
+        mock_completion.assert_called_once()
+        user_msg = mock_completion.call_args[1]["messages"][-1]["content"]
+        assert "bad char" in user_msg
+
+    @pytest.mark.asyncio
+    @patch("mcpscanner.core.analyzers.llm_analyzer.acompletion")
     async def test_metadata_only_prompt_stays_analyzable(self, mock_completion):
         """A prompt with no rendered messages is still sent for analysis.
 
