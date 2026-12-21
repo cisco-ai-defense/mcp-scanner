@@ -234,7 +234,9 @@ class TestLLMAnalyzer:
 
         assert [f.threat_category for f in findings] == ["ANALYZER INFRASTRUCTURE"]
 
-    @pytest.mark.parametrize("primary_threats", [[], None, ["SAFE"]])
+    @pytest.mark.parametrize(
+        "primary_threats", [[], None, ["SAFE"], [None], [{"name": "x"}], 1]
+    )
     def test_create_findings_malicious_without_named_threat(self, primary_threats):
         """A malicious verdict stays visible when the model names no threat."""
         analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
@@ -252,6 +254,22 @@ class TestLLMAnalyzer:
         assert len(findings) == 1
         assert findings[0].severity == "UNKNOWN"
         assert findings[0].summary == "Detected 1 threat: unclassified"
+
+    def test_create_findings_with_threat_name_as_string(self):
+        """A single threat name may come without a list around it."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+
+        findings = analyzer._create_findings_from_threat_analysis(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": True,
+                    "primary_threats": "PROMPT INJECTION",
+                }
+            },
+            "example",
+        )
+
+        assert [f.threat_category for f in findings] == ["PROMPT INJECTION"]
 
     def test_create_findings_from_threat_analysis_malicious_tool(self):
         """Test that findings are created for a malicious tool."""

@@ -369,10 +369,14 @@ class LLMAnalyzer(BaseAnalyzer):
             raise ValueError("LLM response has no malicious_content_detected verdict")
 
         if malicious:
+            primary_threats = threat_analysis.get("primary_threats")
+            if not isinstance(primary_threats, list):
+                primary_threats = [primary_threats]
+            # Ignore unusable names, but keep the malicious verdict visible
             primary_threats = [
                 name
-                for name in threat_analysis.get("primary_threats") or []
-                if name != "SAFE"
+                for name in primary_threats
+                if name and isinstance(name, str) and name != "SAFE"
             ] or ["UNCLASSIFIED"]
             # Generate threat summary for all findings
             display_names = []
