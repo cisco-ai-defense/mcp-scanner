@@ -1671,14 +1671,15 @@ class Scanner:
 
             # Run YARA analysis on the tool parameters
             try:
-                # Remove description from the JSON as it is already analyzed
-                if "description" in tool_data:
-                    del tool_data["description"]
-                tool_json_str = json.dumps(tool_data)
+                # Remove description from a copy as it is already analyzed;
+                # keep tool_data intact for later analyzers (e.g., READINESS).
+                yara_tool_data = dict(tool_data)
+                yara_tool_data.pop("description", None)
+                tool_json_str = json.dumps(yara_tool_data)
                 # Names, titles, parameter descriptions, enum members and defaults
                 # reach the model like the tool description does; keep them as
                 # plain text for YARA. Only needed when YARA runs.
-                schema_text = extract_schema_strings(tool_data)
+                schema_text = extract_schema_strings(yara_tool_data)
                 yara_params_context = {"tool_name": name, "content_type": "parameters"}
                 yara_params_findings = await self._yara_analyzer.analyze(
                     tool_json_str, yara_params_context

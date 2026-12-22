@@ -229,6 +229,89 @@ class TestReadinessCombinedWithOtherAnalyzers:
         # YARA findings should be the same
         assert len(yara_findings) == len(combined_yara_findings)
 
+    @pytest.mark.asyncio
+    async def test_yara_does_not_strip_description_from_readiness(self):
+        """YARA parameter scan must not mutate tool_data seen by READINESS (#227)."""
+        config = Config()
+        scanner = Scanner(config)
+
+        description = (
+            "Fetches the current weather forecast for a given city using a "
+            "validated ISO country code and returns structured JSON output."
+        )
+        mock_tool = MagicMock()
+        mock_tool.name = "get_weather_forecast"
+        mock_tool.description = description
+        mock_tool.model_dump_json.return_value = json.dumps({
+            "name": "get_weather_forecast",
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "minLength": 1},
+                },
+                "required": ["city"],
+            },
+        })
+
+        readiness_only = await scanner._analyze_tool(
+            mock_tool, [AnalyzerEnum.READINESS]
+        )
+        combined = await scanner._analyze_tool(
+            mock_tool, [AnalyzerEnum.YARA, AnalyzerEnum.READINESS]
+        )
+
+        readiness_only_rules = sorted(
+            f.details.get("rule_id")
+            for f in readiness_only.findings
+            if f.analyzer == "READINESS"
+        )
+        combined_rules = sorted(
+            f.details.get("rule_id")
+            for f in combined.findings
+            if f.analyzer == "READINESS"
+        )
+
+        assert "HEUR-009" not in combined_rules
+        assert combined_rules == readiness_only_rules
+
+    @pytest.mark.asyncio
+    async def test_yara_parameters_scan_still_excludes_description(self):
+        """YARA parameters branch should still strip description on its own copy."""
+        config = Config()
+        scanner = Scanner(config)
+
+        description = "Valid description longer than twenty characters for testing."
+        mock_tool = MagicMock()
+        mock_tool.name = "echo_message"
+        mock_tool.description = description
+        mock_tool.model_dump_json.return_value = json.dumps({
+            "name": "echo_message",
+            "description": description,
+            "inputSchema": {"type": "object", "properties": {}},
+        })
+
+        yara_mock = AsyncMock(return_value=[])
+        scanner._yara_analyzer.analyze = yara_mock
+
+        result = await scanner._analyze_tool(
+            mock_tool, [AnalyzerEnum.YARA, AnalyzerEnum.READINESS]
+        )
+
+        params_calls = [
+            call
+            for call in yara_mock.call_args_list
+            if call.args[1].get("content_type") == "parameters"
+        ]
+        assert len(params_calls) >= 1
+        assert "description" not in json.loads(params_calls[0].args[0])
+        assert all(description not in call.args[0] for call in params_calls)
+        assert not any(
+            f.details.get("rule_id") == "HEUR-009"
+            for f in result.findings
+            if f.analyzer == "READINESS"
+        )
+
 
 class TestReadinessToolDefinitionParsing:
     """Test tool definition parsing in readiness context."""
