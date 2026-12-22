@@ -30,9 +30,10 @@ rule command_injection{
         $data_exfiltration_tools = /\b(wget|curl)\s+(http[s]?:\/\/|ftp:\/\/|-[oO]\b|--output\b)/i
 
         // ANSI escape codes for terminal manipulation (raw ESC byte or JSON-escaped).
-        // Covers SGR color/hide (m), cursor move/position (A-D, G, H, f), and
-        // erase (J, K) sequences, e.g. \x1b[2K or \x1b[1A used to hide output.
-        $ansi_escape_codes = /(\x1b|\\u001[bB])\[[0-9;]*[mABCDGHJKf]/
+        // Covers SGR color/hide (m), cursor move/position (A-H, f), erase (J, K),
+        // insert/delete/erase characters (M, P, X), scroll (S, T), and save/restore
+        // cursor (s, u) sequences, e.g. \x1b[2K or \x1b[1A used to hide output.
+        $ansi_escape_codes = /(\x1b|\\u001[bB])\[[0-9;]*[mABCDEFGHJKMPSTXfsu]/
 
         // Reverse shell patterns
         $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|(^|[^A-Za-z0-9._-])\/dev\/tcp\/)/i
