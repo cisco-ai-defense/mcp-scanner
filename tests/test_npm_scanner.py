@@ -132,6 +132,55 @@ class TestDockerMode:
         assert result["is_safe"] is True
         assert result["ecosystem"] == "npm"
 
+    @patch("mcpscanner.core.npm_scanner.subprocess.run")
+    def test_check_docker_uses_utf8_replace(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        NPMPackageScanner().check_docker()
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch("mcpscanner.core.npm_scanner.subprocess.run")
+    def test_image_exists_uses_utf8_replace(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0)
+        NPMPackageScanner()._image_exists()
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch("mcpscanner.core.npm_scanner.prepare_docker_build")
+    @patch("mcpscanner.core.npm_scanner.subprocess.run")
+    def test_build_image_uses_utf8_replace(self, mock_run, mock_prepare):
+        mock_prepare.return_value = (
+            Path("/tmp/project"),
+            Path("/tmp/project/mcpscanner/docker/Dockerfile.npm"),
+            {"INSTALL_FROM_SOURCE": "1"},
+        )
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        NPMPackageScanner().build_image(force=True)
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch.object(NPMPackageScanner, "build_image")
+    @patch.object(NPMPackageScanner, "check_docker")
+    @patch("mcpscanner.core.npm_scanner.subprocess.run")
+    def test_scan_in_docker_uses_utf8_replace(self, mock_run, _mock_check, _mock_build):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "ecosystem": "npm",
+                    "package": "x",
+                    "version": "1.0.0",
+                    "findings": [],
+                    "is_safe": True,
+                    "total_findings": 0,
+                }
+            ),
+            stderr="",
+        )
+        NPMPackageScanner().scan_package("x")
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
 
 # ---------------------------------------------------------------------------
 # Local (no-Docker) SDK mode

@@ -101,6 +101,8 @@ class TestImageManagement:
             ["docker", "image", "inspect", f"mcp-scanner-pypi:{tag}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
     @patch("mcpscanner.core.pypi_scanner.prepare_docker_build")
@@ -1027,6 +1029,80 @@ class TestDockerImageTag:
 
         assert default_scanner_image_tag(ecosystem="pypi") == "pypi-only"
         assert default_scanner_image_tag(ecosystem="npm") != "pypi-only"
+
+
+class TestDockerUtf8Decoding:
+    """Docker CLI output is UTF-8; decoding must not rely on the OS locale."""
+
+    @patch("mcpscanner.core.pypi_scanner.subprocess.run")
+    def test_check_docker_uses_utf8_replace(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        PyPIPackageScanner().check_docker()
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch("mcpscanner.core.pypi_scanner.subprocess.run")
+    def test_image_exists_uses_utf8_replace(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0)
+        PyPIPackageScanner()._image_exists()
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch("mcpscanner.core.pypi_scanner.prepare_docker_build")
+    @patch("mcpscanner.core.pypi_scanner.subprocess.run")
+    def test_build_image_uses_utf8_replace(self, mock_run, mock_prepare):
+        mock_prepare.return_value = (
+            Path("/tmp/project"),
+            Path("/tmp/project/mcpscanner/docker/Dockerfile"),
+            {"INSTALL_FROM_SOURCE": "1"},
+        )
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        PyPIPackageScanner().build_image(force=True)
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch.object(PyPIPackageScanner, "build_image")
+    @patch.object(PyPIPackageScanner, "check_docker")
+    @patch("mcpscanner.core.pypi_scanner.subprocess.run")
+    def test_scan_in_docker_uses_utf8_replace(self, mock_run, _mock_check, _mock_build):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps({"package": "flask", "is_safe": True, "findings": []}),
+            stderr="",
+        )
+        PyPIPackageScanner().scan_package("flask")
+        assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+        assert mock_run.call_args.kwargs["errors"] == "replace"
+
+    @patch("mcpscanner.core.pypi_scanner.prepare_docker_build")
+    def test_build_image_preserves_utf8_stderr_on_failure(
+        self, mock_prepare, monkeypatch
+    ):
+        import sys
+
+        mock_prepare.return_value = (
+            Path("/tmp/project"),
+            Path("/tmp/project/mcpscanner/docker/Dockerfile"),
+            {"INSTALL_FROM_SOURCE": "1"},
+        )
+        real_run = subprocess.run
+        child = (
+            "import sys; "
+            "sys.stderr.buffer.write("
+            r"b'Downloading \xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\n"
+            r"ERROR: build failed\n'"
+            "); "
+            "sys.exit(1)"
+        )
+
+        def fake_docker_build(_cmd, **kwargs):
+            return real_run([sys.executable, "-c", child], **kwargs)
+
+        monkeypatch.setattr(
+            "mcpscanner.core.pypi_scanner.subprocess.run", fake_docker_build
+        )
+        with pytest.raises(PyPIScanError, match="ERROR: build failed"):
+            PyPIPackageScanner().build_image(force=True)
 
 
 class TestWheelPackaging:

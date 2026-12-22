@@ -188,6 +188,8 @@ class PyPIPackageScanner:
                 ["docker", "info"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
             )
             if result.returncode != 0:
@@ -214,6 +216,8 @@ class PyPIPackageScanner:
             ["docker", "image", "inspect", self._full_image],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         return result.returncode == 0
 
@@ -250,6 +254,8 @@ class PyPIPackageScanner:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=600,
         )
 
@@ -361,6 +367,8 @@ class PyPIPackageScanner:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=self._timeout,
             )
         except subprocess.TimeoutExpired:

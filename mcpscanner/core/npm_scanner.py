@@ -138,6 +138,8 @@ class NPMPackageScanner:
                 ["docker", "info"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
             )
             if result.returncode != 0:
@@ -161,6 +163,8 @@ class NPMPackageScanner:
             ["docker", "image", "inspect", self._full_image],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         return result.returncode == 0
 
@@ -187,7 +191,12 @@ class NPMPackageScanner:
         cmd.append(str(context))
         logger.debug("Running: %s", redact_argv_for_logging(cmd))
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=600
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
         )
         if result.returncode != 0:
             raise NPMScanError(
@@ -282,7 +291,12 @@ class NPMPackageScanner:
 
         try:
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=self._timeout
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self._timeout,
             )
         except subprocess.TimeoutExpired:
             raise NPMScanError(
