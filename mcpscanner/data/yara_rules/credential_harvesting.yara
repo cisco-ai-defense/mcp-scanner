@@ -107,8 +107,17 @@ rule credential_harvesting{
         // Common credential file names
         $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b/i
 
-        // Specific credential files and system paths
-        $specific_credential_files = /\b(aws_credentials|gcloud|docker\/config\.json|\.netrc|\.pgpass|\/proc\/\d+\/|\.dmp|\.dump|core\.|memory\.dat|process\.mem)\b/i
+        // Specific credential files and system paths. A core dump is "core"
+        // plus a PID ("core.1234"); a bare "core." also matched Python module
+        // paths such as core.settings.
+        $specific_credential_files = /\b(aws_credentials|gcloud|docker\/config\.json|\.netrc|\.pgpass|\/proc\/\d+\/|core\.\d+|memory\.dat|process\.mem)\b/i
+
+        // Memory dump files. "json.dump" and "pickle.dump" are serializer
+        // calls, not files: each one is also a $dump_files match, so a real
+        // dump file is present only when there are more $dump_files matches
+        // than $serializer_dump matches (see condition).
+        $dump_files = /\b\.(dmp|dump)\b/i
+        $serializer_dump = /\b(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b/i
 
         // File extensions for credentials
         $credential_file_extensions = /\.(keystore|passwd|shadow|config|env|credential|secret|token|private|pub|rsa|dsa|ecdsa|ed25519|pem|crt|cer|key|p12|pfx|jks)\b/
@@ -151,7 +160,7 @@ rule credential_harvesting{
         ($api_credentials and ($transfer_actions or $file_system_operations or $access_actions_words) and not $template_indicators and not $generic_config_ops) or
 
         // File-based credential patterns with suspicious actions
-        (($credential_directories or $credential_filenames or $specific_credential_files or $credential_file_extensions) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
+        (($credential_directories or $credential_filenames or $specific_credential_files or $credential_file_extensions or #dump_files > #serializer_dump) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
 
         // Content-based credential patterns with suspicious actions
         (($key_certificate_content or $ai_model_credential_names or $env_secret_vars or $wallet_secret_vars or $database_credentials or $env_access_methods) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
