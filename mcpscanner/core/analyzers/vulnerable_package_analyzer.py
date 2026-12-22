@@ -68,6 +68,9 @@ class VulnerablePackageAnalyzer:
         # environment without site-packages). None when the scan ran, so an
         # empty findings list is only a clean result when this is None.
         self.last_skip_reason: Optional[str] = None
+        # Why the last scan could not be completed (e.g. pip-audit timed out).
+        # As above, an empty findings list is only clean when this is None.
+        self.last_error: Optional[str] = None
 
         self._pip_audit_cmd = self._find_pip_audit()
 
@@ -117,11 +120,13 @@ class VulnerablePackageAnalyzer:
         fully-resolved or pinned inputs).
         """
         self.last_skip_reason = None
+        self.last_error = None
         if not self.enabled:
             return []
         path = Path(requirements_path)
         if not path.is_file():
             logger.warning("Requirements file does not exist: %s", requirements_path)
+            self.last_error = f"requirements file does not exist: {requirements_path}"
             return []
         args = ["-r", str(path)]
         if self.skip_deps:
@@ -154,6 +159,7 @@ class VulnerablePackageAnalyzer:
         interpreter's site-packages.
         """
         self.last_skip_reason = None
+        self.last_error = None
         if not self.enabled:
             return []
 
@@ -204,6 +210,7 @@ class VulnerablePackageAnalyzer:
             return self._run_and_parse(args, source=str(p))
 
         logger.warning("Path does not exist or is unsupported: %s", target_path)
+        self.last_error = f"path does not exist or is unsupported: {target_path}"
         return []
 
     # Environment directory names looked for next to a pyproject.toml, in order.
@@ -342,6 +349,7 @@ class VulnerablePackageAnalyzer:
         """Execute pip-audit and convert JSON output to SecurityFindings."""
         if not self._pip_audit_cmd:
             logger.error("pip-audit binary not available; cannot scan")
+            self.last_error = "pip-audit is not available"
             return []
 
         cmd = list(self._pip_audit_cmd) + [
@@ -375,12 +383,14 @@ class VulnerablePackageAnalyzer:
             )
         except subprocess.TimeoutExpired:
             logger.error("pip-audit timed out after %ds", self.timeout)
+            self.last_error = f"pip-audit timed out after {self.timeout}s"
             return []
         except FileNotFoundError:
             logger.error(
                 "pip-audit binary not found at: %s",
                 self._pip_audit_cmd[0],
             )
+            self.last_error = f"pip-audit not found at {self._pip_audit_cmd[0]}"
             return []
 
         stdout = result.stdout.strip()
@@ -391,8 +401,10 @@ class VulnerablePackageAnalyzer:
                 "pip-audit exited with code %d and produced no JSON output",
                 result.returncode,
             )
+            self.last_error = f"pip-audit exited with code {result.returncode}"
             if stderr:
                 error_hint = self._extract_error_hint(stderr)
+                self.last_error += f": {error_hint}"
                 logger.warning("pip-audit error: %s", error_hint)
                 if self._is_resolution_failure(stderr):
                     logger.warning(
@@ -407,6 +419,7 @@ class VulnerablePackageAnalyzer:
                 logger.debug("pip-audit stderr: %s", line)
 
         if not stdout:
+            self.last_error = "pip-audit produced no output"
             return []
 
         try:
@@ -414,6 +427,7 @@ class VulnerablePackageAnalyzer:
         except json.JSONDecodeError as e:
             logger.warning("Failed to parse pip-audit JSON: %s", e)
             logger.debug("Raw stdout: %s", stdout[:500])
+            self.last_error = f"pip-audit output is not valid JSON: {e}"
             return []
 
         return self._parse_results(data, source)

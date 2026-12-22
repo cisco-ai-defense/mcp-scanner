@@ -132,6 +132,10 @@ skip dependency resolution:
 mcp-scanner vulnerable-package requirements.txt --no-deps --disable-pip
 ```
 
+### Failed Audits
+
+When pip-audit cannot complete the audit (not installed, timeout, network or dependency-resolution error), the subcommand reports the scan as `failed` with `is_safe: null` instead of safe.
+
 ### Finding Structure
 
 Each vulnerability produces a `SecurityFinding` with:

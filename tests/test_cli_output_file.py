@@ -17,6 +17,7 @@
 """``--output`` must write the scan results for every scan mode."""
 
 import json
+import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -158,6 +159,7 @@ async def test_vulnerable_package_keeps_output_flag(tmp_path, argv_template):
     analyzer.analyze_path.return_value = []
     analyzer.last_scan_summary = None
     analyzer.last_skip_reason = None
+    analyzer.last_error = None
     with patch(
         "mcpscanner.core.analyzers.vulnerable_package_analyzer.VulnerablePackageAnalyzer",
         return_value=analyzer,
@@ -167,6 +169,37 @@ async def test_vulnerable_package_keeps_output_flag(tmp_path, argv_template):
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["is_safe"] for r in saved] == [True]
     assert saved[0]["package_name"] == str(reqs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "audit, reason",
+    [
+        (subprocess.TimeoutExpired("pip-audit", 120), "timed out"),
+        (FileNotFoundError("pip-audit"), "not found"),
+        (
+            subprocess.CompletedProcess([], 1, "", "ERROR: no such package"),
+            "exited with code 1: ERROR: no such package",
+        ),
+        (subprocess.CompletedProcess([], 0, "", ""), "no output"),
+        (subprocess.CompletedProcess([], 0, "not json", ""), "not valid JSON"),
+    ],
+    ids=["timeout", "missing-binary", "error-exit", "no-output", "bad-json"],
+)
+async def test_failed_vulnerable_package_audit_is_not_safe(tmp_path, audit, reason):
+    out = tmp_path / "results.json"
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("requests==2.0.0\n", encoding="utf-8")
+
+    with patch("subprocess.run", side_effect=[audit]):
+        await _run(["vulnerable-package", str(reqs), "-o", str(out)])
+
+    [row] = json.loads(out.read_text(encoding="utf-8"))
+    assert row["status"] == "failed"
+    assert row["is_safe"] is None
+    finding = row["findings"]["vulnerable_package_analyzer"]
+    assert finding["severity"] == "UNKNOWN"
+    assert reason in finding["threat_summary"]
 
 
 @pytest.mark.asyncio
