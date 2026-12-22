@@ -257,9 +257,11 @@ class TestReadinessCombinedWithOtherAnalyzers:
         readiness_only = await scanner._analyze_tool(
             mock_tool, [AnalyzerEnum.READINESS]
         )
+        assert AnalyzerEnum.READINESS in readiness_only.analyzers
         combined = await scanner._analyze_tool(
             mock_tool, [AnalyzerEnum.YARA, AnalyzerEnum.READINESS]
         )
+        assert AnalyzerEnum.READINESS in combined.analyzers
 
         readiness_only_rules = sorted(
             f.details.get("rule_id")
@@ -297,6 +299,7 @@ class TestReadinessCombinedWithOtherAnalyzers:
         result = await scanner._analyze_tool(
             mock_tool, [AnalyzerEnum.YARA, AnalyzerEnum.READINESS]
         )
+        assert AnalyzerEnum.READINESS in result.analyzers
 
         params_calls = [
             call
