@@ -129,6 +129,8 @@ VirusTotal free tier:
 
 The analyzer automatically handles rate limiting with configurable delays between requests. Use `MCP_SCANNER_VT_MAX_FILES` to control how many files are scanned per directory.
 
+When a file cannot be checked (rejected API key, rate limit, API or upload error), the `virustotal` subcommand reports the scan as `failed` with `is_safe: null` instead of `SAFE`.
+
 ## Security & Privacy
 
 - **Hash-only by default**: Only SHA256 hashes are sent to VirusTotal. File contents are never uploaded unless `MCP_SCANNER_VIRUSTOTAL_UPLOAD_FILES=true`.

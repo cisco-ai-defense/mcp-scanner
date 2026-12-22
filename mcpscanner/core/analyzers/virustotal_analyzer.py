@@ -231,6 +231,9 @@ class VirusTotalAnalyzer:
         self._extra_exclusion = exclusion_extensions or set()
         self.validated_files: List[str] = []
         self.last_scan_summary: Dict[str, int] = {}
+        # Why the last scan could not check every file it selected. None when
+        # it did, so an empty findings list is only a clean result then.
+        self.last_error: Optional[str] = None
         self.base_url = "https://www.virustotal.com/api/v3"
         self.session = httpx.Client()
 
@@ -278,6 +281,7 @@ class VirusTotalAnalyzer:
         Returns:
             SecurityFinding if malicious, None otherwise.
         """
+        self.last_error = None
         if not self.enabled:
             return None
 
@@ -298,6 +302,7 @@ class VirusTotalAnalyzer:
                 logger.warning(
                     "VirusTotal lookup failed for %s: %s", file_path, error_reason
                 )
+                self.last_error = f"VirusTotal lookup failed: {error_reason}"
                 return None
 
             if hash_found:
@@ -321,6 +326,8 @@ class VirusTotalAnalyzer:
                     "Hash not found in VT — uploading %s for analysis", file_path
                 )
                 vt_result = self._upload_and_scan(path, file_hash)
+                if not vt_result:
+                    self.last_error = "VirusTotal upload returned no result"
                 if vt_result and vt_result.get("malicious", 0) > 0:
                     return self._create_finding(
                         file_path=file_path,
@@ -334,6 +341,7 @@ class VirusTotalAnalyzer:
 
         except Exception as e:
             logger.warning("VirusTotal scan failed for %s: %s", file_path, e)
+            self.last_error = f"VirusTotal scan failed: {e}"
 
         return None
 
@@ -350,6 +358,7 @@ class VirusTotalAnalyzer:
         Returns:
             List of SecurityFinding objects for malicious files detected.
         """
+        self.last_error = None
         if not self.enabled:
             return []
 
@@ -513,6 +522,13 @@ class VirusTotalAnalyzer:
                 "Consider upgrading your API key or reducing MCP_SCANNER_VT_MAX_FILES.",
                 count_throttled,
                 total_to_scan,
+            )
+
+        unchecked = count_throttled + count_failed
+        if unchecked:
+            self.last_error = (
+                f"{unchecked} of {total_to_scan} file(s) could not be checked "
+                "with VirusTotal"
             )
 
         self.validated_files = validated_files
