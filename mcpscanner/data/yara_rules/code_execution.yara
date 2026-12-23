@@ -22,7 +22,7 @@ rule code_execution{
         $generic_exec_calls = /\b(system|exec(file)?|popen|spawn|eval|compile|shell_exec|passthru|proc_open)\(/
 
         // Python specific execution calls
-        $python_exec_calls = /\b(os\.(system|popen|spawn|exec[lv]?p?e?|spawn[lv]?p?e?)|subprocess\.|__import__)\s*\(/i
+        $python_exec_calls = /\b(os\.(system|popen|spawn|exec[lv]?p?e?|spawn[lv]?p?e?)|subprocess\.(run|Popen|call|check_call|check_output|getoutput|getstatusoutput)|__import__)\s*\(/i
 
         // JS or TS specific execution calls
         $js_ts_exec_calls = /\b(child_process\b|Function\s*\(|vm\.(runInThisContext|runInNewContext|createScript))/i
@@ -33,8 +33,9 @@ rule code_execution{
         // Base64 decode for code obfuscation
         $code_obfuscation = /\b(base64\.(b64)?decode(bytes)?|(atob|btoa)\s*\(|Buffer\.from\s*\(|Convert\.FromBase64String|Base64::decode|uuencode|eval\s+(base64|\$|\`))/i
 
-        // Code Dumping
-        $code_dumping = /\b(xxd\s+-r|hexdump|printf\s+\\x|echo\s+-e)\b/i
+        // Code Dumping. printf matches any \xNN byte in its argument except \x1b, the ESC
+        // that starts ANSI colour codes, so colour-only strings pass but ESC-led payloads don't.
+        $code_dumping = /(\b(xxd\s+-r|hexdump|echo\s+-e)\b|\bprintf\s+['"]?[^'"\s]{0,64}\\{1,2}x([02-9a-f][0-9a-f]|1[0-9ac-f]))/i
 
     condition:
 
