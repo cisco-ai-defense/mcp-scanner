@@ -179,6 +179,7 @@ async def test_schema_only_scan_reports_completed():
 async def test_schema_failure_reports_incomplete_without_exposing_error():
     scanner = _scanner()
     scanner._schema_analyzer = CrashingAnalyzer()
+    scanner._annotation_analyzer = CrashingAnalyzer()
 
     result = await _scan_entity(scanner, "tool", [AnalyzerEnum.SCHEMA])
 
@@ -186,6 +187,55 @@ async def test_schema_failure_reports_incomplete_without_exposing_error():
     assert result.is_safe is None
     assert {error["analyzer"] for error in result.analyzer_errors} == {"SCHEMA"}
     assert "secret-token-must-not-leak" not in json.dumps(result.analyzer_errors)
+
+
+@pytest.mark.asyncio
+async def test_annotation_failure_is_reported_for_the_tool_definition():
+    scanner = _scanner()
+    scanner._schema_analyzer = CleanAnalyzer()
+    scanner._annotation_analyzer = CrashingAnalyzer()
+
+    result = await _scan_entity(scanner, "tool", [AnalyzerEnum.SCHEMA])
+
+    assert result.status == "partial"
+    assert result.analyzers == [AnalyzerEnum.SCHEMA]
+    assert [
+        (error["analyzer"], error["content_type"]) for error in result.analyzer_errors
+    ] == [("SCHEMA", "tool_definition")]
+    assert "secret-token-must-not-leak" not in json.dumps(result.analyzer_errors)
+
+
+@pytest.mark.asyncio
+async def test_schema_failure_keeps_annotation_findings():
+    class AnnotationFinding:
+        async def analyze(self, content, context=None):
+            return [
+                SecurityFinding(
+                    severity="HIGH",
+                    summary="Annotation mismatch",
+                    analyzer="SCHEMA",
+                    threat_category="TEST",
+                    details={},
+                )
+            ]
+
+    scanner = _scanner()
+    scanner._schema_analyzer = CrashingAnalyzer()
+    scanner._annotation_analyzer = AnnotationFinding()
+
+    result = await _scan_entity(scanner, "tool", [AnalyzerEnum.SCHEMA])
+
+    payload = json.loads(format_results_as_json([result]))["scan_results"][0]
+
+    assert result.status == "partial"
+    assert result.is_safe is False
+    assert result.analyzers == [AnalyzerEnum.SCHEMA]
+    assert [finding.summary for finding in result.findings] == ["Annotation mismatch"]
+    assert payload["status"] == "partial"
+    assert payload["findings"]["schema_analyzer"]["status"] == "partial"
+    assert [
+        (error["analyzer"], error["content_type"]) for error in result.analyzer_errors
+    ] == [("SCHEMA", "parameters")]
 
 
 @pytest.mark.asyncio

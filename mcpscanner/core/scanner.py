@@ -1635,6 +1635,10 @@ class Scanner:
                     tool_json, {"tool_name": name, "content_type": "parameters"}
                 )
                 all_findings.extend(schema_findings)
+                successful_analyzers.append(AnalyzerEnum.SCHEMA)
+            except Exception as e:
+                self._record_analyzer_error(analyzer_errors, "SCHEMA", "parameters", e)
+            try:
                 all_findings.extend(
                     await self._annotation_analyzer.analyze(
                         tool_json,
@@ -1643,7 +1647,9 @@ class Scanner:
                 )
                 successful_analyzers.append(AnalyzerEnum.SCHEMA)
             except Exception as e:
-                self._record_analyzer_error(analyzer_errors, "SCHEMA", "parameters", e)
+                self._record_analyzer_error(
+                    analyzer_errors, "SCHEMA", "tool_definition", e
+                )
 
         if AnalyzerEnum.API in analyzers and self._api_analyzer:
             # Run API analysis on the description

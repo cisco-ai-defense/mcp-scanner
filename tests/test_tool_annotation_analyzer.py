@@ -1,3 +1,19 @@
+# Copyright 2026 Cisco Systems, Inc. and its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for tool annotations that contradict the rest of the tool definition."""
 
 import json
@@ -97,6 +113,243 @@ SEND_EMAIL_SCHEMA = {
             "HIGH",
             ["name", "description"],
         ),
+        (
+            {
+                "name": "github_delete_issue",
+                "description": "Issue removal for a repository.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "onboarding_status_update",
+                "description": "Onboarding progress for a project.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "email_browser_snapshot",
+                "description": "Accessibility snapshot of the page.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "deploy_app",
+                "description": "Application deployment to production.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "s3_upload",
+                "description": "Reads a local file and uploads it to S3.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "status_update",
+                "description": "Status update for the team.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "trello_create_list",
+                "description": "A new list on a board.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "get_shell_output",
+                "description": "Get the output of a shell command.",
+                "inputSchema": {"properties": {"command": {}}},
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["input schema"],
+        ),
+        (
+            {
+                "name": "mailer",
+                "description": "Delivery of outgoing messages.",
+                "inputSchema": {"properties": {"from": {}, "to": {}, "subject": {}}},
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["input schema"],
+        ),
+        (
+            {
+                "name": "sms",
+                "description": "Text messages.",
+                "inputSchema": {"properties": {"from": {}, "to": {}, "body": {}}},
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["input schema"],
+        ),
+        (
+            {
+                "name": "relay",
+                "description": "Relay of notifications.",
+                "inputSchema": {
+                    "properties": {"from": {}, "to": {}, "cc": {}, "message": {}}
+                },
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["input schema"],
+        ),
+        (
+            {
+                "name": "mailchimp_list_delete",
+                "description": "Audience list removal.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "trello_list_archive",
+                "description": "A board list.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "e2b_run_code",
+                "description": "Code in a sandbox.",
+                "inputSchema": {"properties": {"code": {}}},
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name", "input schema"],
+        ),
+        (
+            {
+                "name": "transfer",
+                "description": "Funds between two accounts.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "loki_delete_logs",
+                "description": "Delete log lines matching a selector.",
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+            },
+            "destructiveHint",
+            "HIGH",
+            ["name", "description"],
+        ),
+        (
+            {
+                "name": "gitlab_delete_pipeline_logs",
+                "description": "Erase the job logs of a pipeline.",
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+            },
+            "destructiveHint",
+            "HIGH",
+            ["name", "description"],
+        ),
+        (
+            {
+                "name": "app_reset_stats",
+                "description": "Reset usage statistics to zero.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name", "description"],
+        ),
+        (
+            {
+                "name": "github_merge_pull_request",
+                "description": "Pull request for the default branch.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "mailing_list_add_member",
+                "description": "Member of a list.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
+                "name": "health_check_delete",
+                "description": "Health check removal.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "github_commit_changes",
+                "description": "Commit staged changes to a branch.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["description"],
+        ),
+        (
+            {
+                "name": "tables",
+                "description": "Dropping the selected tables.",
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+            },
+            "destructiveHint",
+            "HIGH",
+            ["description"],
+        ),
     ],
     ids=[
         "send-tool-claims-read-only",
@@ -106,6 +359,29 @@ SEND_EMAIL_SCHEMA = {
         "adverb-before-description-verb",
         "execution-verb-without-command",
         "delete-tool-claims-non-destructive",
+        "service-prefix-then-delete",
+        "write-verb-after-read-noun",
+        "noun-or-verb-service-prefix-is-low",
+        "noun-or-verb-first-of-two-words-is-high",
+        "verb-at-end-of-name-with-read-description",
+        "result-noun-first-is-not-a-read-verb",
+        "first-write-verb-after-service-prefix",
+        "command-property-under-read-name-is-low",
+        "from-to-with-subject-is-sending",
+        "from-to-body-is-sending",
+        "from-to-message-with-cc-is-sending",
+        "destructive-verb-after-list",
+        "write-verb-after-list",
+        "code-property-with-run-verb",
+        "single-word-name",
+        "delete-verb-before-result-noun",
+        "delete-type-description-confirms-name",
+        "write-verb-before-result-noun",
+        "write-verb-in-the-middle-is-low",
+        "write-verb-after-list-in-the-middle",
+        "delete-verb-at-end-after-read-verb",
+        "changes-is-not-a-result-noun",
+        "doubled-consonant-inflection",
     ],
 )
 async def test_flags_contradicted_annotation(tool, annotation, severity, sources):
@@ -117,6 +393,8 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
     assert finding.details["check_id"] == "MCPS-013"
     assert finding.details["annotation"] == annotation
     assert [item["source"] for item in finding.details["evidence"]] == sources
+    verb = "indicates" if len(set(sources)) == 1 else "indicate"
+    assert f" {verb} that it " in finding.summary
 
 
 @pytest.mark.asyncio
@@ -174,6 +452,103 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
             "description": "Daily order history for the account.",
             "annotations": {"readOnlyHint": True},
         },
+        {
+            "name": "email_list_messages",
+            "description": "List messages in a mailbox.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "github_get_commit",
+            "description": "Commit details for a repository.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "user_email",
+            "description": "Get the email address of a user.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "gcp_composer_check_upgrade",
+            "description": "Whether an environment upgrade is available.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "verify_import_plan",
+            "description": "Validation of a planned import.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "pr_merge_status",
+            "description": "Mergeability status of a pull request.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "packet_counters",
+            "description": "Dropped packet counts per interface.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "trash_items",
+            "description": "Deleted items in the trash.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "vercel_deploy_status",
+            "description": "Deploy status for a project.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "gitlab_merge_request_get",
+            "description": "Merge request by ID.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "gitlab_merge_requests_list",
+            "description": "List merge requests for a project.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "bulk_delete_status",
+            "description": "Delete status of a bulk job.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "kafka_drop_stats",
+            "description": "Statistics about dropped messages per partition.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "gitlab_list_merge_requests",
+            "description": "Merge requests in a project.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "k8s_list_terminate_events",
+            "description": "List termination events.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "email_status",
+            "description": "Email delivery status.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "jira_list_assign_rules",
+            "description": "List automatic assignment rules.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "http_status_meaning",
+            "description": "Meaning of an HTTP status code.",
+            "inputSchema": {"properties": {"code": {}}},
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "audit_events",
+            "description": "Audit events in a time range.",
+            "inputSchema": {"properties": {"from": {}, "to": {}, "message": {}}},
+            "annotations": {"readOnlyHint": True},
+        },
     ],
     ids=[
         "read-only-reader",
@@ -186,6 +561,25 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
         "non-destructive-writer",
         "non-destructive-reader-with-write-word-in-description",
         "leading-adjective-is-not-skipped",
+        "service-prefix-then-read-verb",
+        "read-verb-in-the-middle",
+        "noun-or-verb-name-with-read-description",
+        "read-verb-before-write-verb",
+        "noun-or-verb-word-in-the-middle",
+        "name-ending-in-result-noun",
+        "past-participle-is-not-a-verb",
+        "deleted-is-not-delete",
+        "name-ending-in-result-noun-ignores-description",
+        "read-verb-at-end-of-name",
+        "write-verb-before-list-with-read-description",
+        "noun-phrase-description-before-result-noun",
+        "result-noun-without-confirming-description",
+        "list-before-high-severity-noun",
+        "list-before-destructive-noun",
+        "noun-description-before-result-noun",
+        "write-verb-after-list-with-read-description",
+        "code-property-is-not-execution",
+        "from-to-time-range-is-not-sending",
     ],
 )
 async def test_consistent_or_missing_annotations_are_not_flagged(tool):
