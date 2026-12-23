@@ -508,6 +508,17 @@ class TestAnalyzePath:
         assert analyzer.analyze_path(tmp_requirements) == []
         assert analyzer.last_skip_reason is None
 
+    @patch("subprocess.run")
+    def test_error_cleared_by_the_next_scan(self, mock_run, analyzer, tmp_requirements):
+        """A failed audit must not mark a later, complete one as failed."""
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="pip-audit", timeout=120)
+        assert analyzer.analyze_path(tmp_requirements) == []
+        assert analyzer.last_error == "pip-audit timed out after 120s"
+        mock_run.side_effect = None
+        mock_run.return_value = _make_completed_process(stdout=SAMPLE_CLEAN_JSON)
+        assert analyzer.analyze_path(tmp_requirements) == []
+        assert analyzer.last_error is None
+
     def test_venv_site_packages_free_threaded_layout(self, tmp_path):
         """Free-threaded CPython 3.13 installs into lib/python3.13t while
         pyvenv.cfg records version = 3.13.0."""
