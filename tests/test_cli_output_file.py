@@ -191,7 +191,14 @@ async def test_failed_vulnerable_package_audit_is_not_safe(tmp_path, audit, reas
     reqs = tmp_path / "requirements.txt"
     reqs.write_text("requests==2.0.0\n", encoding="utf-8")
 
-    with patch("subprocess.run", side_effect=[audit]):
+    with (
+        patch(
+            "mcpscanner.core.analyzers.vulnerable_package_analyzer."
+            "VulnerablePackageAnalyzer._find_pip_audit",
+            return_value=["pip-audit"],
+        ),
+        patch("subprocess.run", side_effect=[audit]),
+    ):
         await _run(["vulnerable-package", str(reqs), "-o", str(out)])
 
     [row] = json.loads(out.read_text(encoding="utf-8"))
