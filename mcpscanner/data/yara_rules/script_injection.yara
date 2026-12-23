@@ -17,14 +17,17 @@ rule script_injection{
         // Script tags and protocol handlers
         $tags = /(<\/?script[^>]*>|javascript:)/i
 
-        // Execution functions
-        $execution_functions = /\b(setTimeout|Function|setInterval)\s*\(/i
+        // Execution functions. "function (" is ordinary prose ("a Lambda function
+        // (configuration only)"), so Function needs its parenthesis directly after it.
+        $execution_functions = /\b((setTimeout|setInterval)\s*\(|Function\()/i
 
         // VBScript execution and Windows Script Host objects
         $vbs_execution = /\b(vbscript|CreateObject|WScript\.Shell|Shell\.Application)\b/i
 
-        // VBScript dangerous functions
-        $vbs_dangerous_functions = /\b(Exec|Run|ShellExecute)\s*\(/i
+        // VBScript dangerous functions. Exec and Run are also English words
+        // ("a pipeline run (requires write access)"), so their parenthesis must
+        // follow directly.
+        $vbs_dangerous_functions = /\b((Exec|Run)\(|ShellExecute\s*\()/i
 
         // Base64 encoded script data URIs
         $encoded_script_uris = /\bdata:(text\/html|application\/javascript);base64\b/i
