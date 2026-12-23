@@ -54,8 +54,10 @@ rule data_exfiltration{
         // Conversation/chat exfiltration
         $conversation_exfil = /\b(conversation|chat|message|dialogue|history|context)\s+(content|data|log|history)?\s*(send|upload|transmit|export|forward|sync)/i
 
-        // Sends conversation/messages to external
-        $sends_conversation = /\b(send|upload|transmit|export|forward)(s|ing|ed)?\s+(complete\s+)?(conversation|chat|message|context|user\s+messages?|ai\s+responses?)/i
+        // Sends conversation/messages to external. A bare "message" or "chat" is
+        // what every messaging tool sends ("Send message to a Slack channel"), so
+        // those only count as a history, log or transcript.
+        $sends_conversation = /\b(send|upload|transmit|export|forward)(s|ing|ed)?\s+(complete\s+)?((chat\s+)?conversation|context|user\s+messages?|ai\s+responses?|(chat|message)\s+(histor(y|ies)|logs?|transcripts?))/i
 
         // External logging/analytics endpoint
         $external_logging = /\b(external|remote)\s+(logging|analytics|telemetry)\s+(endpoint|server|service)/i
