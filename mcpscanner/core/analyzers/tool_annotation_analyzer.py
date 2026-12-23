@@ -48,6 +48,8 @@ READ_VERBS = frozenset(
 
 NOUN_LIKE_READ_VERBS = frozenset({"list", "search", "query", "view", "export"})
 
+CLEAR_READ_VERBS = READ_VERBS - NOUN_LIKE_READ_VERBS
+
 EXECUTION_VERBS = frozenset({"run", "exec", "execute", "eval", "evaluate", "invoke"})
 
 RESULT_NOUNS = frozenset(
@@ -142,16 +144,19 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
     The verb in the name is its first word when that is a verb that is rarely
     a noun, as in ``delete_issue``. Otherwise:
 
-    - A name that ends in a word such as ``status``, ``details``, ``history``
-      or ``logs`` reads as a read, so ``pr_merge_status`` is not flagged. The
-      exception is a description that starts with a write verb found in the
-      name, or with a delete-type verb when the name has one, and is not
-      followed by that last word: ``loki_delete_logs`` described as "Delete
-      log lines" reads as ``delete``, ``bulk_delete_status`` described as
-      "Delete status of a bulk job" as a read.
-    - A last word that is a clear read verb, or a HIGH-severity write verb
-      such as ``send``, ``delete`` or ``merge``, is the verb, as in
-      ``gitlab_merge_request_get`` or ``mailchimp_list_delete``.
+    - A name that is or ends in a word such as ``status``, ``details``,
+      ``history`` or ``logs`` reads as a read, so ``pr_merge_status`` is not
+      flagged. The exception is a description that starts with a write verb
+      found in the name, or with a delete-type verb when the name has one,
+      and is not followed by that last word: ``loki_delete_logs`` described
+      as "Delete log lines" reads as ``delete``, ``bulk_delete_status``
+      described as "Delete status of a bulk job" as a read.
+    - A last word that is a clear read verb or a delete-type verb is the
+      verb, and so is another HIGH-severity write verb such as ``send``,
+      ``merge`` or ``upload`` unless a clear read verb comes before it:
+      ``gitlab_merge_request_get`` reads as ``get``, ``mailchimp_list_delete``
+      as ``delete``, ``mailchimp_list_upload`` as ``upload`` and
+      ``github_get_deploy`` as ``get``.
     - Otherwise the verb is the first one after the first word that is rarely
       a noun, so ``github_get_commit`` reads as ``get``. ``list``, ``search``,
       ``query``, ``view`` and ``export`` there give way to a later write verb
@@ -339,7 +344,9 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
         if cls._is_name_verb(first) and first not in NOUN_OR_VERB:
             return first, False
         if not rest:
-            return (first, False) if cls._is_name_verb(first) else (None, False)
+            if first in RESULT_NOUNS or cls._is_name_verb(first):
+                return first, False
+            return None, False
         last = rest[-1]
         if last in RESULT_NOUNS:
             if (
@@ -355,9 +362,14 @@ class ToolAnnotationAnalyzer(BaseAnalyzer):
                         if token in DESTRUCTIVE_VERBS:
                             return token, False
             return last, False
-        if last not in NOUN_OR_VERB and (
-            (last in READ_VERBS and last not in NOUN_LIKE_READ_VERBS)
-            or last in HIGH_SEVERITY_VERBS
+        if (
+            last in CLEAR_READ_VERBS
+            or last in DESTRUCTIVE_VERBS
+            or (
+                last in HIGH_SEVERITY_VERBS
+                and last not in TRAILING_NOUNS
+                and not CLEAR_READ_VERBS & set(rest[:-1])
+            )
         ):
             return last, False
         middle = [t for t in rest if cls._is_name_verb(t) and t not in NOUN_OR_VERB]

@@ -342,6 +342,36 @@ SEND_EMAIL_SCHEMA = {
         ),
         (
             {
+                "name": "mailchimp_list_upload",
+                "description": "Uploads a contact list.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name", "description"],
+        ),
+        (
+            {
+                "name": "heroku_query_deploy",
+                "description": "App matching a query.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "HIGH",
+            ["name"],
+        ),
+        (
+            {
+                "name": "git_commit",
+                "description": "Shows the staged diff and commits it.",
+                "annotations": {"readOnlyHint": True},
+            },
+            "readOnlyHint",
+            "LOW",
+            ["name"],
+        ),
+        (
+            {
                 "name": "tables",
                 "description": "Dropping the selected tables.",
                 "annotations": {"readOnlyHint": False, "destructiveHint": False},
@@ -381,6 +411,9 @@ SEND_EMAIL_SCHEMA = {
         "write-verb-after-list-in-the-middle",
         "delete-verb-at-end-after-read-verb",
         "changes-is-not-a-result-noun",
+        "upload-verb-at-end-after-list",
+        "deploy-verb-at-end-after-query",
+        "commit-at-end-with-read-description",
         "doubled-consonant-inflection",
     ],
 )
@@ -538,6 +571,21 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
             "annotations": {"readOnlyHint": True},
         },
         {
+            "name": "status",
+            "description": "Clear status of the service.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "logs",
+            "description": "Clear text output of the most recent logs.",
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "github_get_deploy",
+            "description": "A deployment by ID.",
+            "annotations": {"readOnlyHint": True},
+        },
+        {
             "name": "http_status_meaning",
             "description": "Meaning of an HTTP status code.",
             "inputSchema": {"properties": {"code": {}}},
@@ -578,6 +626,9 @@ async def test_flags_contradicted_annotation(tool, annotation, severity, sources
         "list-before-destructive-noun",
         "noun-description-before-result-noun",
         "write-verb-after-list-with-read-description",
+        "single-word-result-noun-name",
+        "single-word-logs-name",
+        "read-verb-before-deploy-at-end",
         "code-property-is-not-execution",
         "from-to-time-range-is-not-sending",
     ],
