@@ -186,3 +186,122 @@ async def test_cli_config_scan_does_not_report_unreachable_servers_as_clean(
         ("local", "failed", None),
         ("hosted", "failed", None),
     ]
+
+
+INVALID_ENTRIES = {
+    "mcpServers": {
+        "numeric-env": {"command": "my-server", "env": {"PORT": 3000, "KEY": "s3cret"}},
+        "numeric-header": {
+            "url": "https://mcp.example.test/mcp",
+            "headers": {"X-Retries": 3, "Authorization": "Bearer s3cret"},
+        },
+        "no-command": {"args": ["--token", "s3cret"]},
+        "not-an-object": "my-server --token s3cret",
+        "hosted": {"url": "https://mcp.example.test/mcp"},
+    }
+}
+
+SKIP_REASONS = {
+    "numeric-env": "Not scanned: invalid value for env.PORT",
+    "numeric-header": "Not scanned: invalid value for headers.X-Retries",
+    "no-command": "Not scanned: the entry has neither a command nor a url",
+    "not-an-object": "Not scanned: the entry is not an object",
+}
+
+
+def _assert_skipped(results, config_path):
+    skipped = [r for r in results if r.tool_name == "(config entry)"]
+    assert {r.server_name: r.analyzer_errors[0]["message"] for r in skipped} == (
+        SKIP_REASONS
+    )
+    for result in skipped:
+        assert result.server_source == config_path
+        assert result.status == "failed"
+        assert result.is_safe is None
+        assert result.findings == []
+        assert result.analyzer_errors[0]["content_type"] == "server config"
+    # The reason names the field, never its value.
+    assert "s3cret" not in json.dumps([r.analyzer_errors for r in results])
+
+
+@pytest.fixture
+def invalid_entries_path(tmp_path):
+    path = tmp_path / "mcp.json"
+    path.write_text(json.dumps(INVALID_ENTRIES), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_config_file_scan_reports_entries_that_are_not_valid_servers(
+    invalid_entries_path,
+):
+    results = await _scan_config_file(
+        invalid_entries_path,
+        AssertionError("no stdio entry here is valid"),
+        lambda *a, **kw: [_ok_result("search")],
+    )
+
+    assert len(results) == 5
+    assert results[0].tool_name == "search"
+    assert results[0].server_name == "hosted"
+    assert results[0].is_safe is True
+    _assert_skipped(results, invalid_entries_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda servers: {"servers": servers},
+        lambda servers: {"mcp": {"servers": servers}},
+        lambda servers: {"mcp.servers": servers},
+    ],
+    ids=["vscode-mcp-json", "vscode-settings-nested", "vscode-settings-dotted"],
+)
+async def test_config_file_scan_reports_invalid_vscode_entries(tmp_path, wrap):
+    servers = {
+        "no-command": {"args": ["--token", "s3cret"]},
+        "hosted": {"url": "https://mcp.example.test/mcp"},
+    }
+    path = tmp_path / "mcp.json"
+    path.write_text(json.dumps(wrap(servers)), encoding="utf-8")
+
+    results = await _scan_config_file(
+        str(path),
+        AssertionError("no stdio entry here is valid"),
+        lambda *a, **kw: [_ok_result("search")],
+    )
+
+    assert [(r.server_name, r.tool_name) for r in results] == [
+        ("hosted", "search"),
+        ("no-command", "(config entry)"),
+    ]
+    assert results[1].analyzer_errors[0]["message"] == SKIP_REASONS["no-command"]
+    assert results[1].is_safe is None
+
+
+@pytest.mark.asyncio
+async def test_well_known_configs_scan_reports_entries_that_are_not_valid_servers(
+    invalid_entries_path,
+):
+    scanner = Scanner(Config())
+    config = await MCPConfigScanner().scan_specific_path(invalid_entries_path)
+    with (
+        patch.object(
+            MCPConfigScanner,
+            "scan_well_known_paths",
+            new=AsyncMock(return_value={invalid_entries_path: config}),
+        ),
+        patch.object(
+            Scanner,
+            "scan_remote_server_tools",
+            new=AsyncMock(return_value=[_ok_result("search")]),
+        ),
+    ):
+        results = await scanner.scan_well_known_mcp_configs(
+            analyzers=[AnalyzerEnum.YARA]
+        )
+
+    assert list(results) == [invalid_entries_path]
+    assert len(results[invalid_entries_path]) == 5
+    _assert_skipped(results[invalid_entries_path], invalid_entries_path)

@@ -2985,6 +2985,32 @@ class Scanner:
             ],
         )
 
+    @staticmethod
+    def _config_server_skipped_result(
+        server_name: str, config_path: str, reason: str
+    ) -> ToolScanResult:
+        """Report a config entry that is not a valid server and was not scanned.
+
+        Without this the entry is left out of the results, and the scan of a
+        config looks complete while one of its servers was never looked at.
+        """
+        return ToolScanResult(
+            tool_name="(config entry)",
+            tool_description="",
+            status="failed",
+            analyzers=[],
+            findings=[],
+            server_source=config_path,
+            server_name=server_name,
+            analyzer_errors=[
+                {
+                    "analyzer": "MCP",
+                    "content_type": "server config",
+                    "message": f"Not scanned: {reason}",
+                }
+            ],
+        )
+
     async def scan_well_known_mcp_configs(
         self,
         analyzers: Optional[List[AnalyzerEnum]] = None,
@@ -3003,7 +3029,8 @@ class Scanner:
 
         Returns:
             Dict[str, List[ToolScanResult]]: Dictionary mapping config file paths to scan results.
-                A server that could not be scanned appears as one ``failed`` result.
+                A server that could not be scanned, or an entry that is not a
+                valid server, appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -3108,6 +3135,15 @@ class Scanner:
                     logger.debug(f"Continuing with remaining servers...")
                     continue
 
+            skipped = config_scanner.extract_skipped_servers(config)
+            for server_name, reason in skipped.items():
+                logger.warning(
+                    f"Server '{server_name}' in {config_path} was not scanned: {reason}"
+                )
+                config_results.append(
+                    self._config_server_skipped_result(server_name, config_path, reason)
+                )
+
             all_results[config_path] = config_results
 
         return all_results
@@ -3132,7 +3168,8 @@ class Scanner:
 
         Returns:
             List[ToolScanResult]: The results of scanning all servers in the config file.
-                A server that could not be scanned appears as one ``failed`` result.
+                A server that could not be scanned, or an entry that is not a
+                valid server, appears as one ``failed`` result.
         """
         # Default to all analyzers if none specified
         if analyzers is None:
@@ -3233,6 +3270,15 @@ class Scanner:
                 )
                 logger.debug(f"Continuing with remaining servers...")
                 continue
+
+        skipped = config_scanner.extract_skipped_servers(config)
+        for server_name, reason in skipped.items():
+            logger.warning(
+                f"Server '{server_name}' in {config_path} was not scanned: {reason}"
+            )
+            all_results.append(
+                self._config_server_skipped_result(server_name, config_path, reason)
+            )
 
         return all_results
 

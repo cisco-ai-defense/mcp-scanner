@@ -191,17 +191,19 @@ def _resolve_vscode_servers(servers: Any, config_path: str) -> Any:
     return resolved
 
 
-def _filter_valid_servers(servers: dict) -> Dict[str, dict]:
-    """Keep only the server entries that validate as a stdio or remote server.
+def _sort_server_entries(servers: dict) -> Dict[str, dict]:
+    """Sort the server entries into the valid ones and the skipped ones.
 
     Args:
         servers: Mapping of server name to raw server config
 
     Returns:
-        Mapping of server name to raw config for the valid entries
+        The ``MCPConfig`` fields: ``mcpServers`` with the entries that validate
+        as a stdio or remote server, and ``skipped_servers`` with the reason
+        for each entry that does not
     """
     valid_servers = {}
-    invalid_count = 0
+    skipped_servers = {}
 
     for name, server_config in servers.items():
         try:
@@ -220,21 +222,22 @@ def _filter_valid_servers(servers: dict) -> Dict[str, dict]:
                     StdioServer.model_validate(server_config)
                     valid_servers[name] = server_config
                 else:
-                    invalid_count += 1
-                    logger.debug(
-                        f"Skipping invalid server '{name}': missing url or command"
-                    )
+                    skipped_servers[name] = "the entry has neither a command nor a url"
             else:
-                invalid_count += 1
-                logger.debug(f"Skipping invalid server '{name}': not a dict")
-        except ValidationError:
-            invalid_count += 1
-            logger.debug(f"Skipping invalid server '{name}': validation failed")
+                skipped_servers[name] = "the entry is not an object"
+        except ValidationError as e:
+            # Name the fields only: their values can be tokens or passwords.
+            fields = sorted(
+                {".".join(str(part) for part in err["loc"]) for err in e.errors()}
+            )
+            skipped_servers[name] = f"invalid value for {', '.join(fields)}"
 
+    for name, reason in skipped_servers.items():
+        logger.debug(f"Skipping invalid server '{name}': {reason}")
     logger.debug(
-        f"Found {len(valid_servers)} valid servers, skipped {invalid_count} invalid entries"
+        f"Found {len(valid_servers)} valid servers, skipped {len(skipped_servers)} invalid entries"
     )
-    return valid_servers
+    return {"mcpServers": valid_servers, "skipped_servers": skipped_servers}
 
 
 async def scan_mcp_config_file(path: str) -> MCPConfig:
@@ -257,7 +260,7 @@ async def scan_mcp_config_file(path: str) -> MCPConfig:
         # Claude, Cursor and Windsurf keep their servers under "mcpServers"
         if "mcpServers" in config:
             return ClaudeConfigFile.model_validate(
-                {"mcpServers": _filter_valid_servers(config["mcpServers"])}
+                _sort_server_entries(config["mcpServers"])
             )
 
         # VS Code uses "servers": at the top level of mcp.json, and under
@@ -265,21 +268,19 @@ async def scan_mcp_config_file(path: str) -> MCPConfig:
         # "mcp.servers"
         if isinstance(config.get("servers"), dict):
             servers = _resolve_vscode_servers(config["servers"], path)
-            return VSCodeMCPConfig.model_validate(
-                {"mcpServers": _filter_valid_servers(servers)}
-            )
+            return VSCodeMCPConfig.model_validate(_sort_server_entries(servers))
         mcp_section = config.get("mcp")
         if isinstance(mcp_section, dict) and isinstance(
             mcp_section.get("servers"), dict
         ):
             servers = _resolve_vscode_servers(mcp_section["servers"], path)
             return VSCodeConfigFile.model_validate(
-                {"mcp": {"mcpServers": _filter_valid_servers(servers)}}
+                {"mcp": _sort_server_entries(servers)}
             )
         if isinstance(config.get("mcp.servers"), dict):
             servers = _resolve_vscode_servers(config["mcp.servers"], path)
             return VSCodeConfigFile.model_validate(
-                {"mcp": {"mcpServers": _filter_valid_servers(servers)}}
+                {"mcp": _sort_server_entries(servers)}
             )
 
         # Fall back to original validation for other formats
@@ -387,3 +388,15 @@ class MCPConfigScanner:
             return config.mcp.mcpServers
         else:
             return {}
+
+    def extract_skipped_servers(self, config: MCPConfig) -> Dict[str, str]:
+        """Extract the entries that were left out of ``extract_servers``.
+
+        Args:
+            config: Parsed MCP configuration
+
+        Returns:
+            Dictionary of server name to the reason the entry is not a valid server
+        """
+        section = getattr(config, "mcp", None) or config
+        return dict(getattr(section, "skipped_servers", None) or {})

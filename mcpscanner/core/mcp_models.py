@@ -80,6 +80,9 @@ class MCPConfig(BaseModel):
     mcpServers: Dict[str, Union[StdioServer, RemoteServer]] = Field(
         default_factory=dict
     )
+    # Entries of the file that are not valid servers, as name -> reason. They
+    # are not scanned, so a scan reports them instead of leaving them out.
+    skipped_servers: Dict[str, str] = Field(default_factory=dict)
 
 
 class ClaudeConfigFile(MCPConfig):
