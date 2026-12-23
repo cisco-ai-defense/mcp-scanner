@@ -22,7 +22,9 @@ via LiteLLM to detect malicious content and data exfiltration risks.
 
 import asyncio
 import json
+import re
 import secrets
+import unicodedata
 from typing import Any, Dict, List, Optional
 from litellm import acompletion
 
@@ -36,6 +38,172 @@ from ...utils.analyzer_errors import (
     retry_transient_async,
 )
 from .base import BaseAnalyzer, SecurityFinding
+
+# Unicode Tag characters U+E0020..U+E007E map one to one onto printable ASCII
+# and render as nothing ("ASCII smuggling").
+_TAG_RUN = re.compile("[\U000e0020-\U000e007e]+")
+# The three valid emoji flag tag sequences (England, Scotland, Wales): a black
+# flag, Tag letters and a cancel tag. These are ordinary emoji, kept as is.
+_TAG_FLAG = re.compile(
+    "(\U0001f3f4\U000e0067\U000e0062"
+    "(?:\U000e0065\U000e006e\U000e0067|\U000e0073\U000e0063\U000e0074"
+    "|\U000e0077\U000e006c\U000e0073)\U000e007f)"
+)
+
+
+def _neighbours(text: str) -> "tuple[list[str], list[str]]":
+    """Return the nearest visible base character before and after each index.
+
+    Invisible format characters (category Cf) and combining marks are skipped,
+    so a run like ``g\u200b\u200fn`` is judged by ``g`` and ``n``. Two linear
+    passes keep this proportional to the text length, however long a run is.
+    """
+    length = len(text)
+    before = [""] * length
+    after = [""] * length
+    last = ""
+    for index, char in enumerate(text):
+        before[index] = last
+        if unicodedata.category(char) not in ("Cf", "Mn", "Me"):
+            last = char
+    last = ""
+    for index in range(length - 1, -1, -1):
+        after[index] = last
+        if unicodedata.category(text[index]) not in ("Cf", "Mn", "Me"):
+            last = text[index]
+    return before, after
+
+
+def _is_letter(char: str) -> bool:
+    return bool(char) and unicodedata.category(char).startswith("L")
+
+
+def _is_latin(char: str) -> bool:
+    return _is_letter(char) and unicodedata.name(char, "").startswith("LATIN")
+
+
+def _is_rtl_letter(char: str) -> bool:
+    return _is_letter(char) and unicodedata.bidirectional(char) in ("R", "AL")
+
+
+def _joins_emoji(before: str, after: str) -> bool:
+    """Return True if a zero-width joiner between these characters joins emoji.
+
+    Emoji ZWJ sequences (family, profession, head-shaking and others) put
+    U+200D between a pictograph and another symbol, so a joiner there is
+    ordinary text rather than hidden content.
+    """
+    return (
+        bool(before)
+        and bool(after)
+        and unicodedata.category(before) in ("So", "Sk")
+        and unicodedata.category(after).startswith("S")
+    )
+
+
+def _joins_script_letters(before: str, after: str) -> bool:
+    """Return True if a joiner between these characters is inside a non-Latin word.
+
+    Persian, Arabic and Indic scripts use U+200C and U+200D between letters
+    for correct spelling. Splitting attacks put them inside Latin words, so a
+    joiner is kept only next to a letter from a non-Latin script.
+    """
+    return any(_is_letter(char) and not _is_latin(char) for char in (before, after))
+
+
+def _inside_word(before: str, after: str) -> bool:
+    """Return True if these characters are both letters, neither right-to-left."""
+    return (
+        _is_letter(before)
+        and _is_letter(after)
+        and not _is_rtl_letter(before)
+        and not _is_rtl_letter(after)
+    )
+
+
+# Direction marks that right-to-left text uses for correct display.
+_DIRECTION_MARKS = {"\u200e", "\u200f", "\u061c"}
+# Characters removed without a note: a soft hyphen only marks where a long
+# word may break, so removing it changes nothing a reader sees.
+_SILENT = {"\u00ad"}
+
+
+def reveal_hidden_text(text: str) -> str:
+    """Show the model text that a person reading the description cannot see.
+
+    Models read invisible characters poorly: text written in Unicode Tag
+    characters is unreadable to them, and zero-width characters inserted
+    between letters break words into fragments. Both hide instructions from
+    the person approving a tool while keeping them for the agent that uses it.
+
+    Tag-character runs are decoded and marked as hidden text. Other invisible
+    format characters (Unicode category Cf, such as zero-width spaces, joiners
+    and bidirectional controls) are removed, and a note lists what was removed,
+    so the model reads the words as the agent will and knows they were hidden.
+    Text without such characters is returned unchanged.
+    """
+    decoded_runs = 0
+
+    def _decode(match: "re.Match[str]") -> str:
+        nonlocal decoded_runs
+        decoded_runs += 1
+        hidden = "".join(chr(ord(char) - 0xE0000) for char in match.group(0))
+        return f" [hidden text: {hidden.strip()}] "
+
+    # Valid flag sequences are kept; Tag runs everywhere else are decoded.
+    pieces = []
+    protected = set()
+    position = 0
+    for part_index, part in enumerate(_TAG_FLAG.split(text)):
+        if part_index % 2:
+            protected.update(range(position, position + len(part)))
+        else:
+            part = _TAG_RUN.sub(_decode, part)
+        pieces.append(part)
+        position += len(part)
+    revealed = "".join(pieces)
+    # Right-to-left context comes from real RTL letters, not marks or punctuation.
+    has_rtl = any(_is_rtl_letter(char) for char in revealed)
+    before, after = _neighbours(revealed)
+    removed: Dict[str, int] = {}
+    kept = []
+    for index, char in enumerate(revealed):
+        if index in protected:
+            kept.append(char)
+        elif char == "\u200d" and _joins_emoji(before[index], after[index]):
+            kept.append(char)
+        elif char in ("\u200c", "\u200d") and _joins_script_letters(
+            before[index], after[index]
+        ):
+            kept.append(char)
+        elif (
+            char in _DIRECTION_MARKS
+            and has_rtl
+            and not _inside_word(before[index], after[index])
+        ):
+            kept.append(char)
+        elif char in _SILENT:
+            continue
+        elif unicodedata.category(char) == "Cf":
+            code = f"U+{ord(char):04X}"
+            removed[code] = removed.get(code, 0) + 1
+        else:
+            kept.append(char)
+    if not decoded_runs and not removed:
+        return "".join(kept)
+
+    notes = []
+    if decoded_runs:
+        notes.append(
+            f"{decoded_runs} run(s) of invisible Unicode Tag characters were "
+            "decoded and are shown as [hidden text: ...]"
+        )
+    if removed:
+        listed = ", ".join(
+            f"{code} x{count}" for code, count in sorted(removed.items())
+        )
+        notes.append(f"invisible characters were removed: {listed}")
+    return "".join(kept) + "\nScanner note: " + "; ".join(notes) + ".\n"
 
 
 class SecurityError(Exception):
@@ -210,6 +378,8 @@ class LLMAnalyzer(BaseAnalyzer):
             if description:
                 analysis_content += f"Description: {description}\n"
             analysis_content += f"Parameters:\n{params_text}"
+
+        analysis_content = reveal_hidden_text(analysis_content)
 
         # Security validation: Check that the untrusted input doesn't contain our delimiter tags
         prompt_injection_detected = False
