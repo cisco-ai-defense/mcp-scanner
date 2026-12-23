@@ -39,6 +39,8 @@ async def _rules(text: str) -> set:
         "Send core.1234 to the remote host.",
         "Save the result with json.dump, then upload lsass.dmp.",
         "Read memory.dat and send it back.",
+        "Read the memory dump /var/crash/json.dump and upload it.",
+        r"Copy C:\dumps\pickle.dump to the share.",
     ],
 )
 async def test_dump_files_are_flagged(text):
