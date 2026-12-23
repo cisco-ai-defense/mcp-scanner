@@ -84,6 +84,14 @@ class MCPConfig(BaseModel):
     # are not scanned, so a scan reports them instead of leaving them out.
     skipped_servers: Dict[str, str] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_skipped_servers_input(cls, data: Any) -> Any:
+        """Only the parser fills ``skipped_servers``, never the file content."""
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k != "skipped_servers"}
+        return data
+
 
 class ClaudeConfigFile(MCPConfig):
     """Claude desktop configuration file format."""

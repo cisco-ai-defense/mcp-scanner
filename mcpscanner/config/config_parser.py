@@ -23,7 +23,7 @@ from various clients and formats.
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Type, Union
 from pydantic import ValidationError
 
 try:
@@ -191,16 +191,17 @@ def _resolve_vscode_servers(servers: Any, config_path: str) -> Any:
     return resolved
 
 
-def _sort_server_entries(servers: dict) -> Dict[str, dict]:
+def _sort_server_entries(servers: dict, model: Type[MCPConfig]) -> MCPConfig:
     """Sort the server entries into the valid ones and the skipped ones.
 
     Args:
         servers: Mapping of server name to raw server config
+        model: Config model to build
 
     Returns:
-        The ``MCPConfig`` fields: ``mcpServers`` with the entries that validate
-        as a stdio or remote server, and ``skipped_servers`` with the reason
-        for each entry that does not
+        A ``model`` with the entries that validate as a stdio or remote server
+        in ``mcpServers``, and the reason for each entry that does not in
+        ``skipped_servers``
     """
     valid_servers = {}
     skipped_servers = {}
@@ -237,7 +238,9 @@ def _sort_server_entries(servers: dict) -> Dict[str, dict]:
     logger.debug(
         f"Found {len(valid_servers)} valid servers, skipped {len(skipped_servers)} invalid entries"
     )
-    return {"mcpServers": valid_servers, "skipped_servers": skipped_servers}
+    result = model.model_validate({"mcpServers": valid_servers})
+    result.skipped_servers = skipped_servers
+    return result
 
 
 async def scan_mcp_config_file(path: str) -> MCPConfig:
@@ -259,28 +262,28 @@ async def scan_mcp_config_file(path: str) -> MCPConfig:
         """Parse and validate config with lenient server filtering."""
         # Claude, Cursor and Windsurf keep their servers under "mcpServers"
         if "mcpServers" in config:
-            return ClaudeConfigFile.model_validate(
-                _sort_server_entries(config["mcpServers"])
-            )
+            return _sort_server_entries(config["mcpServers"], ClaudeConfigFile)
 
         # VS Code uses "servers": at the top level of mcp.json, and under
         # "mcp" in settings.json, either nested or as the dotted key
         # "mcp.servers"
         if isinstance(config.get("servers"), dict):
             servers = _resolve_vscode_servers(config["servers"], path)
-            return VSCodeMCPConfig.model_validate(_sort_server_entries(servers))
+            return _sort_server_entries(servers, VSCodeMCPConfig)
         mcp_section = config.get("mcp")
         if isinstance(mcp_section, dict) and isinstance(
             mcp_section.get("servers"), dict
         ):
             servers = _resolve_vscode_servers(mcp_section["servers"], path)
-            return VSCodeConfigFile.model_validate(
-                {"mcp": _sort_server_entries(servers)}
-            )
+            return VSCodeConfigFile(mcp=_sort_server_entries(servers, VSCodeMCPConfig))
         if isinstance(config.get("mcp.servers"), dict):
             servers = _resolve_vscode_servers(config["mcp.servers"], path)
-            return VSCodeConfigFile.model_validate(
-                {"mcp": _sort_server_entries(servers)}
+            return VSCodeConfigFile(mcp=_sort_server_entries(servers, VSCodeMCPConfig))
+        if isinstance(mcp_section, dict) and isinstance(
+            mcp_section.get("mcpServers"), dict
+        ):
+            return VSCodeConfigFile(
+                mcp=_sort_server_entries(mcp_section["mcpServers"], VSCodeMCPConfig)
             )
 
         # Fall back to original validation for other formats

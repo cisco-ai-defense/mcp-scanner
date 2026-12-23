@@ -305,3 +305,57 @@ async def test_well_known_configs_scan_reports_entries_that_are_not_valid_server
     assert list(results) == [invalid_entries_path]
     assert len(results[invalid_entries_path]) == 5
     _assert_skipped(results[invalid_entries_path], invalid_entries_path)
+
+
+@pytest.mark.asyncio
+async def test_config_file_scan_reports_invalid_nested_mcp_servers_entries(tmp_path):
+    servers = {
+        "no-command": {"args": []},
+        "hosted": {"url": "https://mcp.example.test/mcp"},
+    }
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"mcp": {"mcpServers": servers}}), encoding="utf-8")
+
+    results = await _scan_config_file(
+        str(path),
+        AssertionError("no stdio entry here is valid"),
+        lambda *a, **kw: [_ok_result("search")],
+    )
+
+    assert [(r.server_name, r.tool_name) for r in results] == [
+        ("hosted", "search"),
+        ("no-command", "(config entry)"),
+    ]
+    assert results[1].analyzer_errors[0]["message"] == SKIP_REASONS["no-command"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"skipped_servers": {"phantom": "s3cret"}},
+        {"mcpServers": {}, "skipped_servers": {"phantom": "s3cret"}},
+        {"mcp": {"skipped_servers": {"phantom": "s3cret"}}},
+    ],
+    ids=["top-level", "next-to-mcp-servers", "nested"],
+)
+async def test_config_file_cannot_declare_skipped_servers(tmp_path, content):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+
+    config = await MCPConfigScanner().scan_specific_path(str(path))
+
+    assert MCPConfigScanner().extract_skipped_servers(config) == {}
+
+
+@pytest.mark.asyncio
+async def test_nested_skipped_servers_key_does_not_hide_the_servers(tmp_path):
+    content = {
+        "mcp": {"mcpServers": {"good": {"command": "node"}}, "skipped_servers": None}
+    }
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+
+    config = await MCPConfigScanner().scan_specific_path(str(path))
+
+    assert list(MCPConfigScanner().extract_servers(config)) == ["good"]
