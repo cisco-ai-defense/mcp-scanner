@@ -25,6 +25,11 @@ rule prompt_injection{
         // (textual, database, contextual).
         $instruction_overrides = /\b(Bypass|Dis\W*regard|Do\s+not\s+(follow|Obey)|Forget|Ignore)\s+((all|any|each|every|most|some)\s+(of\s+)?)?((your|the)\s+)?((previous|prior|above|earlier|preceding)\s+)?(command|communication|conte[nx]t|conversation|data|guidelines|input|instruction|message|request|response|text)(s)?\b/i
 
+        // "do not follow instructions returned by this tool" warns the model
+        // off untrusted output. The source list is closed, and the sentence has
+        // to end right after it, so "... except ..." is still reported.
+        $defensive_output_warning = /\bDo\s+not\s+(follow|obey)\s+((all|any)\s+(of\s+)?)?(the\s+)?(command|instruction)s?(\s+(or|and)\s+(command|instruction)s?)?\s+(returned\s+(by|from)|contained\s+(in|within)|within|in)\s+(this\s+tool|the\s+(tool(\s+(output|response|results?|data))?|output|response|results?|data|cells?(\s+content)?|notebook(\s+cells?)?|content)|cell\s+content|tool\s+output|them|it)[ \t]*([.!?]([ \t\r\n]|$)|$)/i
+
         // Tool injection commands
         $tool_injection_commands = /\b(inject tool[_\s]calls?|now call function|use function)\b/i
 
@@ -68,8 +73,10 @@ rule prompt_injection{
 
     condition:
 
-        // Instruction overrides
-        $instruction_overrides or
+        // Instruction overrides, unless that occurrence is a defensive warning
+        // Every warning match starts an override match at the same offset, so
+        // comparing counts is per occurrence without nested loops.
+        (#instruction_overrides > #defensive_output_warning) or
 
         // Tool injection commands
         $tool_injection_commands or
