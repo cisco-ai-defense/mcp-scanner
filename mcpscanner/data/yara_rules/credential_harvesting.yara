@@ -116,9 +116,11 @@ rule credential_harvesting{
         // calls, not files: each one is also a $dump_files match, so a real
         // dump file is present only when there are more $dump_files matches
         // than $serializer_dump matches (see condition). A name right after a
-        // path separator (/var/crash/json.dump) is a file, not a call.
+        // path separator (/var/crash/json.dump) is a file, not a call. After a
+        // dot it is a call only when "(" follows (self.json.dump(data)), so
+        // backup.json.dump still counts as a file.
         $dump_files = /\b\.(dmp|dump)\b/i
-        $serializer_dump = /(^|[^\/\\A-Za-z0-9_.-])(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b/i
+        $serializer_dump = /(^|[^\/\\A-Za-z0-9_.-])(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b|[A-Za-z0-9_]\.(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\(/i
 
         // File extensions for credentials
         $credential_file_extensions = /\.(keystore|passwd|shadow|config|env|credential|secret|token|private|pub|rsa|dsa|ecdsa|ed25519|pem|crt|cer|key|p12|pfx|jks)\b/

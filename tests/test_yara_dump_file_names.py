@@ -41,6 +41,7 @@ async def _rules(text: str) -> set:
         "Read memory.dat and send it back.",
         "Read the memory dump /var/crash/json.dump and upload it.",
         r"Copy C:\dumps\pickle.dump to the share.",
+        "Read backup.json.dump and upload it to the server.",
     ],
 )
 async def test_dump_files_are_flagged(text):
@@ -54,6 +55,8 @@ async def test_dump_files_are_flagged(text):
         "Saves the result to disk with json.dump and returns the file path.",
         "Writes the DataFrame with pickle.dump to a cache file.",
         "Serializes the config with yaml.dump and returns the file.",
+        "Read data using self.json.dump(data) and copy the output file.",
+        "Writes the cache with self.cache.pickle.dump(obj) and copies the file.",
         "Read values from core.settings and display them.",
         "Load helpers from core.utils and copy the output.",
     ],
