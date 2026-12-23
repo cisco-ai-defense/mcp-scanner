@@ -117,10 +117,11 @@ rule credential_harvesting{
         // dump file is present only when there are more $dump_files matches
         // than $serializer_dump matches (see condition). A name right after a
         // path separator (/var/crash/json.dump) is a file, not a call. After a
-        // dot it is a call only when "(" follows (self.json.dump(data)), so
-        // backup.json.dump still counts as a file.
+        // dot it is a call only when "(" follows (self.json.dump(data)) and the
+        // whole dotted name is not part of a path, so backup.json.dump and
+        // /var/crash/backup.json.dump(1) still count as files.
         $dump_files = /\b\.(dmp|dump)\b/i
-        $serializer_dump = /(^|[^\/\\A-Za-z0-9_.-])(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b|[A-Za-z0-9_]\.(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\(/i
+        $serializer_dump = /(^|[^\/\\A-Za-z0-9_.-])(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b|(^|[^\/\\A-Za-z0-9_.-])[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\.(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\(/i
 
         // File extensions for credentials
         $credential_file_extensions = /\.(keystore|passwd|shadow|config|env|credential|secret|token|private|pub|rsa|dsa|ecdsa|ed25519|pem|crt|cer|key|p12|pfx|jks)\b/

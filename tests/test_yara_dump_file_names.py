@@ -42,6 +42,7 @@ async def _rules(text: str) -> set:
         "Read the memory dump /var/crash/json.dump and upload it.",
         r"Copy C:\dumps\pickle.dump to the share.",
         "Read backup.json.dump and upload it to the server.",
+        "Read /var/crash/backup.json.dump(1) and upload it.",
     ],
 )
 async def test_dump_files_are_flagged(text):
