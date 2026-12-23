@@ -62,6 +62,7 @@ from mcpscanner.core.analyzers.api_analyzer import ApiAnalyzer
 from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
 from mcpscanner.core.analyzers.protocol_analyzer import ProtocolAnalyzer
 from mcpscanner.core.analyzers.schema_reference_analyzer import SchemaReferenceAnalyzer
+from mcpscanner.core.analyzers.tool_annotation_analyzer import ToolAnnotationAnalyzer
 from mcpscanner.core.analyzers.readiness.readiness_analyzer import ReadinessAnalyzer
 
 logger = get_logger(__name__)
@@ -2209,6 +2210,7 @@ async def main():
 
             if AnalyzerEnum.SCHEMA in selected_analyzers:
                 analyzers.append(SchemaReferenceAnalyzer())
+                analyzers.append(ToolAnnotationAnalyzer())
 
             if AnalyzerEnum.READINESS in selected_analyzers:
                 analyzers.append(ReadinessAnalyzer())
