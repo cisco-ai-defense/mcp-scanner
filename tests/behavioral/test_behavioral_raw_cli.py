@@ -388,13 +388,20 @@ def _vulnerability_finding(name: str, path: str) -> SecurityFinding:
     )
 
 
-async def _run_behavioral_cli(fake_analyze, temp_path, extra_args=()):
+async def _run_behavioral_cli(fake_analyze, temp_path, extra_args=(), global_args=()):
     """Run ``mcp-scanner behavioral --raw`` and return its exit code."""
     with (
         patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
         _patched_env(),
     ):
-        test_args = ["mcp-scanner", "behavioral", temp_path, "--raw", *extra_args]
+        test_args = [
+            "mcp-scanner",
+            *global_args,
+            "behavioral",
+            temp_path,
+            "--raw",
+            *extra_args,
+        ]
         with restore_mcpscanner_logging():
             with patch("sys.argv", test_args):
                 try:
@@ -605,3 +612,98 @@ def test_build_and_threat_filter_non_raw_when_analyzed_functions_empty():
 
     assert len(filtered) == 1
     assert filtered[0]["tool_name"] == "exfil"
+
+
+def _finding(name, path, severity, classification):
+    return SecurityFinding(
+        severity=severity,
+        summary=f"{classification} finding",
+        threat_category="DATA EXFILTRATION",
+        analyzer="Behavioral",
+        details={
+            "function_name": name,
+            "source_file": path,
+            "threat_vulnerability_classification": classification,
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # A HIGH VULNERABILITY row is the tool's only finding.
+        [("vuln_tool", "HIGH", "VULNERABILITY")],
+        # The tool's THREAT row is MEDIUM; its HIGH row is a VULNERABILITY.
+        [("mixed", "MEDIUM", "THREAT"), ("mixed", "HIGH", "VULNERABILITY")],
+    ],
+)
+async def test_behavioral_fail_on_counts_filtered_vulnerability_rows(capsys, rows):
+    """The display drops VULNERABILITY rows, but ``--fail-on`` gates on every
+    finding the analyzer reported."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    async def fake_analyze(self, content, context):
+        self.alignment_orchestrator = MagicMock()
+        self.alignment_orchestrator.get_statistics.return_value = {}
+        self.analysis_errors = 0
+        self.analyzed_functions = []
+        return [_finding(n, temp_path, sev, cls) for n, sev, cls in rows]
+
+    try:
+        code = await _run_behavioral_cli(
+            fake_analyze, temp_path, global_args=("--fail-on", "high")
+        )
+        assert code == 1
+        assert "--fail-on" in capsys.readouterr().err
+
+        code = await _run_behavioral_cli(fake_analyze, temp_path)
+        assert code == 0
+    finally:
+        os.unlink(temp_path)
+
+
+@pytest.mark.asyncio
+async def test_legacy_behavioral_fail_on_counts_filtered_vulnerability_rows(capsys):
+    """``--analyzers behavioral --source-path`` gates on raw findings too."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write("pass\n")
+        temp_path = f.name
+
+    async def fake_analyze(self, content, context):
+        self.analyzed_functions = []
+        return [
+            _finding("mixed", temp_path, "MEDIUM", "THREAT"),
+            _finding("mixed", temp_path, "HIGH", "VULNERABILITY"),
+        ]
+
+    async def run(*global_args):
+        argv = [
+            "mcp-scanner",
+            *global_args,
+            "--analyzers",
+            "behavioral",
+            "--source-path",
+            temp_path,
+            "--raw",
+        ]
+        with (
+            patch.object(BehavioralCodeAnalyzer, "analyze", fake_analyze),
+            _patched_env(),
+            restore_mcpscanner_logging(),
+            patch("sys.argv", argv),
+        ):
+            try:
+                await main()
+            except SystemExit as exc:
+                return exc.code
+        return 0
+
+    try:
+        assert await run("--fail-on", "high") == 1
+        assert "--fail-on" in capsys.readouterr().err
+        assert await run() == 0
+    finally:
+        os.unlink(temp_path)

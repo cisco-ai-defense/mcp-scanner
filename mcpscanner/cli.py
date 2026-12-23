@@ -570,16 +570,20 @@ def _build_behavioral_results(
     return results
 
 
-async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str, Any]]:
+async def _run_behavioral_analyzer_on_source(
+    source_path: str,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run behavioral analyzer on source code and format results.
 
     Args:
         source_path: Path to Python file or directory to analyze
 
     Returns:
-        List of formatted result dictionaries containing every MCP tool the
-        analyzer visited, regardless of whether it produced a finding. Tools
-        with no behavioral mismatch are included with ``is_safe=True``.
+        A tuple of the formatted result dictionaries and the raw findings
+        grouped for ``--fail-on``. The formatted results contain every MCP
+        tool the analyzer visited, regardless of whether it produced a
+        finding. Tools with no behavioral mismatch are included with
+        ``is_safe=True``.
     """
     from mcpscanner.core.analyzers.behavioral import BehavioralCodeAnalyzer
 
@@ -588,7 +592,10 @@ async def _run_behavioral_analyzer_on_source(source_path: str) -> List[Dict[str,
 
     findings = await analyzer.analyze(source_path, context={"file_path": source_path})
 
-    return _build_behavioral_results(analyzer, findings, source_path)
+    return (
+        _build_behavioral_results(analyzer, findings, source_path),
+        _behavioral_fail_on_results(findings, source_path),
+    )
 
 
 def _display_scan_error(
@@ -1447,9 +1454,77 @@ def _static_scan_label(args: argparse.Namespace) -> str:
     return f"static:{','.join(files)}"
 
 
+_FAIL_ON_SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4}
+
+
+def _count_results_at_or_above(results: Any, threshold: str) -> int:
+    """Count scanned items with a finding at or above ``threshold``.
+
+    Items are counted rather than findings because tool results aggregate
+    findings per analyzer. Tool and package results key findings by analyzer;
+    prompt, resource and instruction results list them. SAFE and UNKNOWN
+    never count.
+    """
+    minimum = _FAIL_ON_SEVERITY_RANK[threshold]
+    count = 0
+    for result in results if isinstance(results, list) else []:
+        if not isinstance(result, dict):
+            continue
+        findings = result.get("findings")
+        if isinstance(findings, dict):
+            findings = findings.values()
+        elif not isinstance(findings, list):
+            continue
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            severity = finding.get("severity")
+            severity = str(getattr(severity, "value", severity) or "").lower()
+            if _FAIL_ON_SEVERITY_RANK.get(severity, 0) >= minimum:
+                count += 1
+                break
+    return count
+
+
+def _behavioral_fail_on_results(
+    findings: List[Any], source_path: str
+) -> List[Dict[str, Any]]:
+    """Group raw behavioral findings per tool for the ``--fail-on`` check.
+
+    The behavioral display drops VULNERABILITY rows, but ``--fail-on`` gates
+    on every finding the analyzer reported.
+    """
+    by_tool: Dict[tuple, List[Dict[str, Any]]] = {}
+    for finding in findings:
+        details = getattr(finding, "details", None) or {}
+        key = (
+            details.get("source_file", source_path),
+            details.get("function_name", "unknown"),
+        )
+        by_tool.setdefault(key, []).append(
+            {"severity": getattr(finding, "severity", None)}
+        )
+    return [{"findings": tool_findings} for tool_findings in by_tool.values()]
+
+
+def _exit_if_fail_on_threshold_met(args: argparse.Namespace, results: Any) -> None:
+    threshold = getattr(args, "fail_on", None)
+    if not threshold:
+        return
+    count = _count_results_at_or_above(results, threshold)
+    if count:
+        print(
+            f"Failing: {count} scanned item(s) with findings at or above "
+            f"{threshold.upper()} severity (--fail-on)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 async def main():
     """Main entry point for the script."""
     behavioral_incomplete_reasons: List[str] = []
+    fail_on_results: Optional[List[Dict[str, Any]]] = None
     parser = argparse.ArgumentParser(
         description="MCP Security Scanner - Comprehensive security analysis for MCP servers",
         epilog="""Examples:
@@ -2075,6 +2150,16 @@ async def main():
         help="Filter results by severity level (default: %(default)s)",
     )
     parser.add_argument(
+        "--fail-on",
+        choices=list(_FAIL_ON_SEVERITY_RANK),
+        default=None,
+        help=(
+            "Exit with status 1 after reporting if any finding is at or above "
+            "this severity (for CI gating). Default: exit status does not "
+            "depend on findings"
+        ),
+    )
+    parser.add_argument(
         "--hide-safe", action="store_true", help="Hide safe tools from output"
     )
     parser.add_argument(
@@ -2179,6 +2264,7 @@ async def main():
                 with open(args.output, "w", encoding="utf-8") as output_file:
                     output_file.write(rendered + "\n")
             print(rendered)
+            _exit_if_fail_on_threshold_met(args, [output])
             return
 
         # Handle static file scanning subcommand (matches 'prompts' and 'resources' pattern)
@@ -2451,6 +2537,9 @@ async def main():
                 if args.output:
                     _save_results(args.output, output, args.verbose)
                 print(json.dumps(output, indent=2))
+                _exit_if_fail_on_threshold_met(
+                    args, [r for rows in output.values() for r in rows]
+                )
                 return
             flattened = []
             for scan_results in results_by_cfg.values():
@@ -2808,6 +2897,7 @@ async def main():
             # output enumerates ALL tools detected during the scan, not only
             # tools flagged as malicious.
             results = _build_behavioral_results(analyzer, findings, source_path)
+            fail_on_results = _behavioral_fail_on_results(findings, source_path)
 
             # Filter out VULNERABILITY findings — only surface THREATS — while
             # always keeping safe results so every analyzed tool remains visible.
@@ -3173,6 +3263,9 @@ async def main():
                     if args.output:
                         _save_results(args.output, output, args.verbose)
                     print(json.dumps(output, indent=2))
+                    _exit_if_fail_on_threshold_met(
+                        args, [r for rows in output.values() for r in rows]
+                    )
                     return
                 flattened = []
                 for cfg_path, scan_results in results_by_cfg.items():
@@ -3190,7 +3283,9 @@ async def main():
             # Check if behavioral analyzer with source path
             if AnalyzerEnum.BEHAVIORAL in selected_analyzers and args.source_path:
                 # Run behavioral analyzer on source code
-                results = await _run_behavioral_analyzer_on_source(args.source_path)
+                results, fail_on_results = await _run_behavioral_analyzer_on_source(
+                    args.source_path
+                )
             else:
                 # Run the security scan against a server URL
                 if args.bearer_token:
@@ -3282,18 +3377,21 @@ async def main():
                 display_prompt_results_table(results, server_label)
             else:
                 display_prompt_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
         elif hasattr(args, "cmd") and args.cmd == "resources":
             if args.format == "table":
                 display_resource_results_table(results, server_label)
             else:
                 display_resource_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
         elif hasattr(args, "cmd") and args.cmd == "instructions":
             if args.format == "table":
                 display_instructions_results_table(results, server_label)
             else:
                 display_instructions_results(results, server_label, detailed=False)
+            _exit_if_fail_on_threshold_met(args, results)
             return
 
         is_vuln_pkg_scan = hasattr(args, "cmd") and args.cmd == "vulnerable-package"
@@ -3413,6 +3511,10 @@ async def main():
             file=sys.stderr,
         )
         sys.exit(1)
+
+    _exit_if_fail_on_threshold_met(
+        args, results if fail_on_results is None else fail_on_results
+    )
 
 
 def cli_entry_point():
