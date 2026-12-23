@@ -359,3 +359,23 @@ async def test_nested_skipped_servers_key_does_not_hide_the_servers(tmp_path):
     config = await MCPConfigScanner().scan_specific_path(str(path))
 
     assert list(MCPConfigScanner().extract_servers(config)) == ["good"]
+
+
+@pytest.mark.asyncio
+async def test_config_file_entry_with_null_url_and_command_is_stdio(tmp_path):
+    servers = {
+        "local": {"command": "node", "url": None},
+        "neither": {"command": None, "url": None},
+    }
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"mcp": {"mcpServers": servers}}), encoding="utf-8")
+    scanner = MCPConfigScanner()
+
+    config = await scanner.scan_specific_path(str(path))
+
+    assert {n: s.type for n, s in scanner.extract_servers(config).items()} == {
+        "local": "stdio"
+    }
+    assert scanner.extract_skipped_servers(config) == {
+        "neither": "invalid value for url"
+    }

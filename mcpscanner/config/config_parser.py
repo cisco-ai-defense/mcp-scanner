@@ -215,8 +215,15 @@ def _sort_server_entries(servers: dict, model: Type[MCPConfig]) -> MCPConfig:
                     k.lower() in ("url", "serverurl") for k in server_config.keys()
                 )
                 if has_url:
-                    # Try RemoteServer (model_validator normalizes URL field)
-                    RemoteServer.model_validate(server_config)
+                    try:
+                        # Try RemoteServer (model_validator normalizes URL field)
+                        RemoteServer.model_validate(server_config)
+                    except ValidationError as remote_error:
+                        # e.g. "url": null next to a command: still a stdio server
+                        try:
+                            StdioServer.model_validate(server_config)
+                        except ValidationError:
+                            raise remote_error
                     valid_servers[name] = server_config
                 elif "command" in server_config:
                     # Try StdioServer
