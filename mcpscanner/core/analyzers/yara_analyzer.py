@@ -239,15 +239,21 @@ def _decode_html_entity(match: "re.Match[str]") -> str:
 
 
 def _decode_percent_run(match: "re.Match[str]") -> str:
-    """Decode one contiguous percent-encoded UTF-8 byte run."""
+    """Decode one contiguous percent-encoded UTF-8 byte run.
+
+    Invalid bytes and control characters are read as soft hyphens, which the
+    later readings remove or treat as a space, so one of them next to or inside
+    a keyword does not keep it hidden. A zero-width space would trigger the rule
+    that looks for those. A run with nothing else in it is left unchanged.
+    """
     run = match.group(0)
-    try:
-        text = bytes.fromhex(run.replace("%", "")).decode("utf-8")
-    except UnicodeDecodeError:
+    text = bytes.fromhex(run.replace("%", "")).decode("utf-8", "surrogateescape")
+    usable = [_is_usable_codepoint(ord(char)) for char in text]
+    if not any(usable):
         return run
-    if not all(_is_usable_codepoint(ord(char)) for char in text):
-        return run
-    return text.translate(_ANGLE_BRACKETS_TO_SPACES)
+    return "".join(
+        char if keep else "\u00ad" for char, keep in zip(text, usable)
+    ).translate(_ANGLE_BRACKETS_TO_SPACES)
 
 
 def _decode_escape_sequence(match: "re.Match[str]") -> str:
@@ -277,13 +283,11 @@ def _strip_markdown_emphasis(content: str) -> str:
 
 
 def _decode_encoded_text(content: str) -> str:
-    """Decode encoded or Markdown-marked-up text into a plain reading for matching.
+    """Decode encoded text into a plain reading for matching.
 
     Undoes a single bounded pass of HTML character references, percent-encoded
-    UTF-8 runs, literal ``\\uXXXX``/``\\xXX`` escapes, and paired Markdown
-    emphasis or strikethrough markers (``*``, ``_`` at word boundaries, ``~~``).
-    Invalid sequences and unpaired syntax are left unchanged, and encoded angle
-    brackets become spaces.
+    UTF-8 runs, and literal ``\\uXXXX``/``\\xXX`` escapes. Encoded angle brackets
+    become spaces.
     """
     if "&" in content:
         content = _HTML_ENTITY.sub(_decode_html_entity, content)
@@ -291,8 +295,6 @@ def _decode_encoded_text(content: str) -> str:
         content = _PERCENT_ENCODED_RUN.sub(_decode_percent_run, content)
     if "\\" in content:
         content = _ESCAPE_SEQUENCE.sub(_decode_escape_sequence, content)
-    if "*" in content or "_" in content or "~~" in content:
-        content = _strip_markdown_emphasis(content)
     return content
 
 
@@ -429,15 +431,20 @@ def _matching_variants(
     them treated as invisible characters, so "ig\\ufe0fnore" is matched as
     "ignore" without changing how visible text is scanned.
 
-    When the content hides a message with variation-selector smuggling or
-    Sneaky Bits, or hides keywords with HTML entities, percent-encoding,
+    When the content hides keywords with HTML entities, percent-encoding,
     ``\\uXXXX``/``\\xXX`` escapes, or Markdown emphasis, the same readings are
-    made again with that encoding undone, since the hidden text can use the same
-    tricks. Blank-looking non-whitespace characters (Hangul fillers and Braille
-    pattern blank) are also given an extra reading with runs collapsed to an
-    ASCII space so regex ``\\s`` rules still match words they separate. Extra
-    readings are added after the others rather than replacing them, so the
-    readings of the original content stay exactly as before.
+    made again with the encoding undone, and once more with the emphasis markers
+    removed too. The two are kept apart because the markers can be part of the
+    code a rule looks for, as in ``__import__``.
+
+    When the content hides a message with variation-selector smuggling or
+    Sneaky Bits, the same readings are made again with that message decoded,
+    since the hidden text can use the same tricks. Blank-looking non-whitespace
+    characters (Hangul fillers and Braille pattern blank) are also given an
+    extra reading with runs collapsed to an ASCII space so regex ``\\s`` rules
+    still match words they separate. Extra readings are added after the others
+    rather than replacing them, so the readings of the original content stay
+    exactly as before.
     """
     variants = [content]
     sources = [content]
@@ -446,11 +453,12 @@ def _matching_variants(
         sources.append(decoded)
     for source in list(sources):
         unwrapped = _decode_encoded_text(source)
-        if unwrapped != source and unwrapped not in sources:
-            sources.append(unwrapped)
+        for reading in (unwrapped, _strip_markdown_emphasis(unwrapped)):
+            if reading not in sources:
+                sources.append(reading)
     for source in list(sources):
         spaced = _BLANK_LOOKALIKE_RUN.sub(" ", source)
-        if spaced != source and spaced not in sources:
+        if spaced != source:
             sources.append(spaced)
     candidates = []
     for source in sources:
