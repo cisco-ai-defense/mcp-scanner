@@ -269,3 +269,98 @@ class TestThreatMapper:
         assert threat["aisubtech_name"] == "Tool Shadowing"
         assert threat["severity"] == "HIGH"
         assert threat["scanner_category"] == "SECURITY VIOLATION"
+
+    def test_all_analyzer_mappings_align_with_v2_2_0_taxonomy(self):
+        """Pin every active analyzer threat to canonical v2.2.0 IDs and names."""
+        from mcpscanner.threats.threats import ThreatMapping
+
+        canonical_techniques = {
+            "AITech-1.1": "Direct Prompt Injection and Jailbreak (Prompt-based Manipulation)",
+            "AITech-1.2": "Indirect Prompt Injection",
+            "AITech-4.2": "Context Boundary Attacks",
+            "AITech-8.2": "Data Exfiltration / Exposure",
+            "AITech-9.1": "Model or Agentic System Manipulation",
+            "AITech-9.2": "Detection Evasion",
+            "AITech-9.3": "Dependency / Plugin Compromise",
+            "AITech-11.1": "Environment-Aware Evasion",
+            "AITech-12.1": "Tool Exploitation",
+            "AITech-13.1": "Disruption of Availability",
+            "AITech-15.1": "Harmful Content",
+        }
+        canonical_subtechniques = {
+            "AISubtech-1.1.1": ("AITech-1.1", "Instruction Manipulation"),
+            "AISubtech-4.2.1": ("AITech-4.2", "Context Window Exploitation"),
+            "AISubtech-8.2.2": ("AITech-8.2", "LLM Data Leakage"),
+            "AISubtech-8.2.3": ("AITech-8.2", "Data Exfiltration via Agent Tooling"),
+            "AISubtech-9.1.1": ("AITech-9.1", "Code Execution"),
+            "AISubtech-9.1.2": ("AITech-9.1", "Unauthorized or Unsolicited System Access"),
+            "AISubtech-9.1.3": ("AITech-9.1", "Unauthorized or Unsolicited Network Access"),
+            "AISubtech-9.1.4": (
+                "AITech-9.1",
+                "Injection Attacks (e.g., SQL, Command Execution, XSS)",
+            ),
+            "AISubtech-9.1.5": ("AITech-9.1", "Template Injection (e.g., SSTI)"),
+            "AISubtech-9.2.2": ("AITech-9.2", "Backdoors and Trojans"),
+            "AISubtech-9.3.1": ("AITech-9.3", "Malicious Package / Tool Injection"),
+            "AISubtech-11.1.2": ("AITech-11.1", "Tool-Scoped Evasion"),
+            "AISubtech-12.1.2": ("AITech-12.1", "Tool Poisoning"),
+            "AISubtech-12.1.3": (
+                "AITech-12.1",
+                "Unsafe System / Browser / File Execution",
+            ),
+            "AISubtech-12.1.4": ("AITech-12.1", "Tool Shadowing"),
+            "AISubtech-13.1.1": ("AITech-13.1", "Compute Exhaustion"),
+            "AISubtech-15.1.8": ("AITech-15.1", "Safety Harms and Toxicity: Harassment"),
+            "AISubtech-15.1.9": ("AITech-15.1", "Safety Harms and Toxicity: Hate Speech"),
+            "AISubtech-15.1.11": ("AITech-15.1", "Safety Harms and Toxicity: Profanity"),
+            "AISubtech-15.1.14": (
+                "AITech-15.1",
+                "Safety Harms and Toxicity: Sexual Content and Exploitation",
+            ),
+            "AISubtech-15.1.15": (
+                "AITech-15.1",
+                "Safety Harms and Toxicity: Social Division and Polarization",
+            ),
+            "AISubtech-15.1.17": (
+                "AITech-15.1",
+                "Safety Harms and Toxicity: Violence and Public Safety Threat",
+            ),
+            "AISubtech-15.1.25": ("AITech-15.1", "General Harms"),
+        }
+
+        analyzer_tables = {
+            "LLM_THREATS": ThreatMapping.LLM_THREATS,
+            "YARA_THREATS": ThreatMapping.YARA_THREATS,
+            "BEHAVIORAL_THREATS": ThreatMapping.BEHAVIORAL_THREATS,
+            "VIRUSTOTAL_THREATS": ThreatMapping.VIRUSTOTAL_THREATS,
+            "VULNERABLE_PACKAGE_THREATS": ThreatMapping.VULNERABLE_PACKAGE_THREATS,
+            "AI_DEFENSE_THREATS": ThreatMapping.AI_DEFENSE_THREATS,
+            "PROMPT_DEFENSE_THREATS": ThreatMapping.PROMPT_DEFENSE_THREATS,
+        }
+
+        for table_name, table in analyzer_tables.items():
+            for threat_name, info in table.items():
+                if table_name == "BEHAVIORAL_THREATS" and threat_name == "GOAL MANIPULATION":
+                    # Removal tracked separately in #377.
+                    continue
+                aitech = info["aitech"]
+                assert aitech in canonical_techniques, (
+                    f"{table_name}[{threat_name}] uses unknown technique {aitech}"
+                )
+                assert info["aitech_name"] == canonical_techniques[aitech], (
+                    f"{table_name}[{threat_name}] aitech_name mismatch"
+                )
+                aisubtech = info["aisubtech"]
+                if aisubtech is None:
+                    assert info["aisubtech_name"] is None
+                else:
+                    assert aisubtech in canonical_subtechniques, (
+                        f"{table_name}[{threat_name}] uses unknown subtechnique {aisubtech}"
+                    )
+                    parent_tech, expected_sub_name = canonical_subtechniques[aisubtech]
+                    assert aitech == parent_tech, (
+                        f"{table_name}[{threat_name}] parent mismatch: {aitech} != {parent_tech}"
+                    )
+                    assert info["aisubtech_name"] == expected_sub_name, (
+                        f"{table_name}[{threat_name}] aisubtech_name mismatch"
+                    )
