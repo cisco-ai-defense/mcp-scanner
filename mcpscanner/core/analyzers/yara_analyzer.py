@@ -101,6 +101,12 @@ _CONFUSABLE_LETTERS = {
     "\u03a4": "T",
     "\u03a5": "Y",
     "\u03a7": "X",
+}
+
+# Look-alikes that are only folded in an extra reading. They also appear in
+# real text (IPA, Armenian), and folding one that touches a keyword can hide
+# the keyword's word boundary, so the reading without the fold is kept too.
+_EXTRA_CONFUSABLE_LETTERS = {
     # Latin small capitals (no Unicode small capital X exists)
     "\u1d00": "a",
     "\u0299": "b",
@@ -138,6 +144,7 @@ _CONFUSABLE_LETTERS = {
     "\u054d": "U",
     "\u054f": "S",
 }
+_EXTRA_CONFUSABLE_TABLE = str.maketrans(_EXTRA_CONFUSABLE_LETTERS)
 
 # Two or more variation selectors in a row never occur in real text, since a
 # character takes at most one, but such a run can carry any bytes: U+FE00 to
@@ -356,9 +363,10 @@ def _matching_variants(
     since the hidden text can use the same tricks. Blank-looking non-whitespace
     characters (Hangul fillers and Braille pattern blank) are also given an
     extra reading with runs collapsed to an ASCII space so regex ``\\s`` rules
-    still match words they separate. Extra readings are added after the others
-    rather than replacing them, so the readings of the original content stay
-    exactly as before.
+    still match words they separate. Latin small capitals and look-alike
+    Armenian letters are read as the letters they resemble in an extra reading
+    as well. Extra readings are added after the others rather than replacing
+    them, so the readings of the original content stay exactly as before.
     """
     variants = [content]
     sources = [content]
@@ -369,6 +377,12 @@ def _matching_variants(
         spaced = _BLANK_LOOKALIKE_RUN.sub(" ", source)
         if spaced != source:
             sources.append(spaced)
+    for source in list(sources):
+        # NFKC first, since some superscript letters normalize to small capitals.
+        compatible = unicodedata.normalize("NFKC", source)
+        folded = compatible.translate(_EXTRA_CONFUSABLE_TABLE)
+        if folded != compatible:
+            sources.append(folded)
     candidates = []
     for source in sources:
         candidates.append(source)
