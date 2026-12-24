@@ -80,6 +80,17 @@ class MCPConfig(BaseModel):
     mcpServers: Dict[str, Union[StdioServer, RemoteServer]] = Field(
         default_factory=dict
     )
+    # Entries of the file that are not valid servers, as name -> reason. They
+    # are not scanned, so a scan reports them instead of leaving them out.
+    skipped_servers: Dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_skipped_servers_input(cls, data: Any) -> Any:
+        """Only the parser fills ``skipped_servers``, never the file content."""
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k != "skipped_servers"}
+        return data
 
 
 class ClaudeConfigFile(MCPConfig):
