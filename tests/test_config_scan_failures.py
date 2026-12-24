@@ -195,6 +195,11 @@ INVALID_ENTRIES = {
             "url": "https://mcp.example.test/mcp",
             "headers": {"X-Retries": 3, "Authorization": "Bearer s3cret"},
         },
+        "numeric-header-and-command": {
+            "command": "my-server",
+            "url": "https://mcp.example.test/mcp",
+            "headers": {"X-Retries": 3},
+        },
         "no-command": {"args": ["--token", "s3cret"]},
         "not-an-object": "my-server --token s3cret",
         "hosted": {"url": "https://mcp.example.test/mcp"},
@@ -204,6 +209,7 @@ INVALID_ENTRIES = {
 SKIP_REASONS = {
     "numeric-env": "Not scanned: invalid value for env.PORT",
     "numeric-header": "Not scanned: invalid value for headers.X-Retries",
+    "numeric-header-and-command": "Not scanned: invalid value for headers.X-Retries",
     "no-command": "Not scanned: the entry has neither a command nor a url",
     "not-an-object": "Not scanned: the entry is not an object",
 }
@@ -241,7 +247,7 @@ async def test_config_file_scan_reports_entries_that_are_not_valid_servers(
         lambda *a, **kw: [_ok_result("search")],
     )
 
-    assert len(results) == 5
+    assert len(results) == 6
     assert results[0].tool_name == "search"
     assert results[0].server_name == "hosted"
     assert results[0].is_safe is True
@@ -306,7 +312,7 @@ async def test_well_known_configs_scan_reports_entries_that_are_not_valid_server
         )
 
     assert list(results) == [invalid_entries_path]
-    assert len(results[invalid_entries_path]) == 5
+    assert len(results[invalid_entries_path]) == 6
     _assert_skipped(results[invalid_entries_path], invalid_entries_path)
 
 
@@ -380,7 +386,7 @@ async def test_config_file_entry_with_null_url_and_command_is_stdio(tmp_path):
         "local": "stdio"
     }
     assert scanner.extract_skipped_servers(config) == {
-        "neither": "invalid value for url"
+        "neither": "invalid value for command"
     }
 
 

@@ -204,20 +204,15 @@ def _sort_server_entries(servers: dict, model: Type[MCPConfig]) -> MCPConfig:
         try:
             # Try to validate as either StdioServer or RemoteServer
             if isinstance(server_config, dict):
-                # Check for any URL field variant (case-insensitive)
+                # Check for any URL field variant (case-insensitive). A null url
+                # is no url: next to a command, the entry is a stdio server.
                 has_url = any(
-                    k.lower() in ("url", "serverurl") for k in server_config.keys()
+                    k.lower() in ("url", "serverurl") and v is not None
+                    for k, v in server_config.items()
                 )
                 if has_url:
-                    try:
-                        # Try RemoteServer (model_validator normalizes URL field)
-                        RemoteServer.model_validate(server_config)
-                    except ValidationError as remote_error:
-                        # e.g. "url": null next to a command: still a stdio server
-                        try:
-                            StdioServer.model_validate(server_config)
-                        except ValidationError:
-                            raise remote_error
+                    # Try RemoteServer (model_validator normalizes URL field)
+                    RemoteServer.model_validate(server_config)
                     valid_servers[name] = server_config
                 elif "command" in server_config:
                     # Try StdioServer
@@ -248,8 +243,8 @@ def _parse_vscode_servers(servers: dict, config_path: str) -> MCPConfig:
     """Resolve and sort the server entries of a VS Code config file.
 
     VS Code starts a workspace stdio server in the workspace folder when the
-    entry has no cwd of its own. An entry can have a command next to an unusable
-    url, so only the sorted result tells which servers are stdio.
+    entry has no cwd of its own. An entry can have both a command and a url key,
+    so only the sorted result tells which servers are stdio.
     """
     result = _sort_server_entries(
         _resolve_vscode_servers(servers, config_path), VSCodeMCPConfig
