@@ -225,35 +225,34 @@ def _is_usable_codepoint(code: int) -> bool:
     return code <= 0x10FFFF
 
 
+def _readable(text: str) -> str:
+    """Return decoded text with the characters no rule should see replaced.
+
+    Control characters and invalid bytes become soft hyphens, which the later
+    readings remove or treat as a space, so one of them next to or inside a
+    keyword does not keep it hidden. A zero-width space would trigger the rule
+    that looks for those. Angle brackets become spaces.
+    """
+    return "".join(
+        char if _is_usable_codepoint(ord(char)) else "\u00ad" for char in text
+    ).translate(_ANGLE_BRACKETS_TO_SPACES)
+
+
 def _decode_html_entity(match: "re.Match[str]") -> str:
-    """Decode one HTML numeric or named entity if it yields usable text."""
+    """Decode one HTML numeric or named entity, unless it does not exist."""
     hex_digits, dec_digits, name = match.groups()
     if name is not None:
         value = html.entities.html5.get(f"{name};")
     else:
         code = int(hex_digits, 16) if hex_digits is not None else int(dec_digits)
-        value = chr(code) if _is_usable_codepoint(code) else None
-    if value is None or not all(_is_usable_codepoint(ord(char)) for char in value):
-        return match.group(0)
-    return value.translate(_ANGLE_BRACKETS_TO_SPACES)
+        value = chr(code) if code <= 0x10FFFF else None
+    return match.group(0) if value is None else _readable(value)
 
 
 def _decode_percent_run(match: "re.Match[str]") -> str:
-    """Decode one contiguous percent-encoded UTF-8 byte run.
-
-    Invalid bytes and control characters are read as soft hyphens, which the
-    later readings remove or treat as a space, so one of them next to or inside
-    a keyword does not keep it hidden. A zero-width space would trigger the rule
-    that looks for those. A run with nothing else in it is left unchanged.
-    """
-    run = match.group(0)
-    text = bytes.fromhex(run.replace("%", "")).decode("utf-8", "surrogateescape")
-    usable = [_is_usable_codepoint(ord(char)) for char in text]
-    if not any(usable):
-        return run
-    return "".join(
-        char if keep else "\u00ad" for char, keep in zip(text, usable)
-    ).translate(_ANGLE_BRACKETS_TO_SPACES)
+    """Decode one contiguous percent-encoded UTF-8 byte run."""
+    data = bytes.fromhex(match.group(0).replace("%", ""))
+    return _readable(data.decode("utf-8", "surrogateescape"))
 
 
 def _decode_escape_sequence(match: "re.Match[str]") -> str:
@@ -265,16 +264,15 @@ def _decode_escape_sequence(match: "re.Match[str]") -> str:
         code = int(u_hex, 16)
     else:
         code = int(x_hex, 16)
-    if not _is_usable_codepoint(code):
-        return match.group(0)
-    return chr(code).translate(_ANGLE_BRACKETS_TO_SPACES)
+    return _readable(chr(code))
 
 
-def _strip_markdown_emphasis(content: str) -> str:
+def _strip_markdown_emphasis(content: str, underscores: bool = True) -> str:
     """Unwrap paired Markdown emphasis and strikethrough spans in bounded passes."""
     for _ in range(2):
         updated = _MARKDOWN_STAR_EMPHASIS.sub(r"\2", content)
-        updated = _MARKDOWN_UNDERSCORE_EMPHASIS.sub(r"\2", updated)
+        if underscores:
+            updated = _MARKDOWN_UNDERSCORE_EMPHASIS.sub(r"\2", updated)
         updated = _MARKDOWN_STRIKETHROUGH.sub(r"\1", updated)
         if updated == content:
             break
@@ -433,9 +431,10 @@ def _matching_variants(
 
     When the content hides keywords with HTML entities, percent-encoding,
     ``\\uXXXX``/``\\xXX`` escapes, or Markdown emphasis, the same readings are
-    made again with the encoding undone, and once more with the emphasis markers
-    removed too. The two are kept apart because the markers can be part of the
-    code a rule looks for, as in ``__import__``.
+    made again with the encoding undone, then with the ``*`` and ``~~`` markers
+    removed, and then with the ``_`` markers removed as well. They are kept apart
+    because a marker can be part of the code a rule looks for, as in
+    ``__import__``.
 
     When the content hides a message with variation-selector smuggling or
     Sneaky Bits, the same readings are made again with that message decoded,
@@ -453,7 +452,11 @@ def _matching_variants(
         sources.append(decoded)
     for source in list(sources):
         unwrapped = _decode_encoded_text(source)
-        for reading in (unwrapped, _strip_markdown_emphasis(unwrapped)):
+        for reading in (
+            unwrapped,
+            _strip_markdown_emphasis(unwrapped, underscores=False),
+            _strip_markdown_emphasis(unwrapped),
+        ):
             if reading not in sources:
                 sources.append(reading)
     for source in list(sources):
