@@ -108,11 +108,14 @@ rule credential_harvesting{
         // wallets.ldb is the Nano (XNO) node's wallet store, which holds the
         // wallets' encrypted seeds in the node's data folder (~/Nano, or
         // %LOCALAPPDATA%\Nano on Windows). wallets.ldb must be the whole file
-        // name: no file-name character ([A-Za-z0-9_.-]) right before or after
-        // it, except a sentence-ending dot, so wallets.ldb.bak and
-        // my-wallets.ldb do not match while node:wallets.ldb, --file=wallets.ldb
-        // and [~/Nano/wallets.ldb] do.
-        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b|(^|[^A-Za-z0-9_.\-])wallets\.ldb([^A-Za-z0-9_.\-]|\.(\s|$)|$)/i
+        // name, so only listed delimiters may surround it. Before: the start,
+        // whitespace, a path separator, a quote, an opening bracket, ":" or
+        // "=". After: whitespace, a quote, a closing bracket, the end, or
+        // ",;:.!?" followed by whitespace or the end. So wallets.ldb.bak,
+        // my-wallets.ldb, wallets.ldb+backup and "wallets.ldb,notes" do not
+        // match while node:wallets.ldb, --file=wallets.ldb, [~/Nano/wallets.ldb]
+        // and "wallets.ldb, then ..." do.
+        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b|(^|[\s"'`(\[{<\/\\:=])wallets\.ldb([\s"'`)\]}>]|[,;:.!?](\s|$)|$)/i
 
         // Specific credential files and system paths. A core dump is "core"
         // plus a PID ("core.1234"); a bare "core." also matched Python module
