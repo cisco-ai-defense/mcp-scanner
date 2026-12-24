@@ -114,12 +114,30 @@ def normalize_and_expand_command_args(
 def split_embedded_args(
     expanded_command: str, current_args: List[str], windows_semantics: bool
 ) -> Tuple[str, List[str]]:
-    """Split command string into command + args if needed."""
+    """Split command string into command + args if needed.
+
+    A command that is itself an executable path is kept whole, so a path
+    with a space (``C:\\Program Files\\...``, ``~/Library/Application
+    Support/...``) is not split at the space.
+    """
     if not current_args and (" " in expanded_command or "\t" in expanded_command):
+        whole = resolve_executable_path(expanded_command)
+        if whole and os.path.isfile(whole):
+            return expanded_command, current_args
         parts = shlex.split(expanded_command, posix=not windows_semantics)
+        if windows_semantics:
+            # Non-POSIX mode keeps backslashes, but also the surrounding quotes.
+            parts = [_strip_surrounding_quotes(part) for part in parts]
         if parts:
             return parts[0], parts[1:]
     return expanded_command, current_args
+
+
+def _strip_surrounding_quotes(token: str) -> str:
+    """Remove one pair of matching quotes that wraps the whole token."""
+    if len(token) > 1 and token[0] == token[-1] and token[0] in "\"'":
+        return token[1:-1]
+    return token
 
 
 def resolve_executable_path(cmd_command: str) -> Optional[str]:

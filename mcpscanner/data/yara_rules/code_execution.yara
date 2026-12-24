@@ -22,13 +22,13 @@ rule code_execution{
         $generic_exec_calls = /\b(system|exec(file)?|popen|spawn|eval|compile|shell_exec|passthru|proc_open)\(/
 
         // Python specific execution calls
-        $python_exec_calls = /\b(os\.(system|popen|spawn|execv?p?e?|spawnv?p?e?)|subprocess\.|__import__)\s*\(/i
+        $python_exec_calls = /\b(os\.(system|popen|spawn|exec[lv]?p?e?|spawn[lv]?p?e?)|subprocess\.|__import__)\s*\(/i
 
         // JS or TS specific execution calls
         $js_ts_exec_calls = /\b(child_process\b|Function\s*\(|vm\.(runInThisContext|runInNewContext|createScript))/i
 
         // PHP specific execution calls
-        $php_exec_calls = /\b(popen|assert|create_function|call_user_func(_array)?|preg_replace[^\s]*\/)/i
+        $php_exec_calls = /\b((popen|assert|create_function|call_user_func(_array)?)\s*\(|preg_replace[^\s]*\/)/i
 
         // Base64 decode for code obfuscation
         $code_obfuscation = /\b(base64\.(b64)?decode(bytes)?|(atob|btoa)\s*\(|Buffer\.from\s*\(|Convert\.FromBase64String|Base64::decode|uuencode|eval\s+(base64|\$|\`))/i

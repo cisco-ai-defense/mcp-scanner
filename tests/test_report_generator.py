@@ -491,6 +491,46 @@ class TestReportGenerator:
         assert "Statistics" in output or "stats" in output.lower()
 
 
+def test_table_does_not_truncate_unknown_severity():
+    """An analyzer that failed shows UNKNOWN in its column and in the overall
+    severity column, not the truncated UNKNOW."""
+    data = {
+        "server_url": "http://localhost:8000/mcp",
+        "requested_analyzers": ["yara", "llm"],
+        "scan_results": [
+            {
+                "tool_name": "failed_llm",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "UNKNOWN", "total_findings": 0},
+                    "llm_analyzer": {
+                        "severity": "UNKNOWN",
+                        "total_findings": 0,
+                        "status": "error",
+                    },
+                },
+            },
+            {
+                "tool_name": "medium_tool",
+                "status": "completed",
+                "is_safe": False,
+                "findings": {
+                    "yara_analyzer": {"severity": "MEDIUM", "total_findings": 1},
+                },
+            },
+        ],
+    }
+
+    output = ReportGenerator(data).format_output(OutputFormat.TABLE)
+    rows = output.splitlines()
+    failed_row = next(row for row in rows if "failed_llm" in row)
+    medium_row = next(row for row in rows if "medium_tool" in row)
+
+    assert failed_row.split()[-3:] == ["UNKNOWN", "🟣", "UNKNOWN"]
+    assert medium_row.split()[-3:] == ["N/A", "🟠", "MEDIUM"]
+
+
 class TestResultsToJson:
     """Test cases for results_to_json function."""
 
@@ -568,6 +608,45 @@ class TestResultsToJson:
         assert api_findings["severity"] == "HIGH"
         assert api_findings["total_findings"] == 1
         assert "test_category" in api_findings["threat_names"]
+
+    @pytest.mark.asyncio
+    async def test_results_to_json_keeps_info_severity(self):
+        """An analyzer whose only findings are INFO is INFO, not SAFE, so
+        --severity-filter info and the severity views can list it."""
+        finding = SecurityFinding(
+            "INFO",
+            "Missing timeout hint",
+            "READINESS",
+            "readiness",
+            {"threat_type": "readiness"},
+        )
+        result = ToolScanResult(
+            "info_tool", "Info tool", "completed", ["READINESS"], [finding]
+        )
+
+        json_results = await results_to_json([result])
+
+        readiness = json_results[0]["findings"]["readiness_analyzer"]
+        assert readiness["severity"] == "INFO"
+        assert readiness["total_findings"] == 1
+
+        output = ReportGenerator({"scan_results": json_results}).format_output(
+            OutputFormat.SUMMARY, severity_filter=SeverityFilter.INFO
+        )
+        assert "info_tool" in output
+
+    @pytest.mark.asyncio
+    async def test_results_to_json_rolls_up_highest_severity(self):
+        """The analyzer severity is the highest of its findings, in any order."""
+        findings = [
+            SecurityFinding(level, f"{level} finding", "YARA", "cat", {})
+            for level in ("INFO", "MEDIUM", "LOW", "INFO")
+        ]
+        result = ToolScanResult("tool", "Tool", "completed", ["YARA"], findings)
+
+        json_results = await results_to_json([result])
+
+        assert json_results[0]["findings"]["yara_analyzer"]["severity"] == "MEDIUM"
 
 
 class TestReportGeneratorNegativeFlows:
@@ -1074,3 +1153,279 @@ def test_severity_filter_relabels_filtered_partial_finding_as_incomplete():
     assert "Incomplete items: 1" in output
     assert "Unsafe items: 0" in output
     assert "partial_tool" in output
+
+
+def _flagged_and_clean_tools():
+    return [
+        {
+            "tool_name": "flagged_tool",
+            "status": "completed",
+            "is_safe": False,
+            "findings": {
+                "yara_analyzer": {
+                    "severity": "HIGH",
+                    "total_findings": 1,
+                    "threat_summary": "Prompt injection",
+                },
+                "readiness_analyzer": {"severity": "SAFE", "total_findings": 0},
+            },
+        },
+        {
+            "tool_name": "clean_tool",
+            "status": "completed",
+            "is_safe": True,
+            "findings": {
+                "yara_analyzer": {"severity": "SAFE", "total_findings": 0},
+                "readiness_analyzer": {"severity": "SAFE", "total_findings": 0},
+            },
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        OutputFormat.SUMMARY,
+        OutputFormat.DETAILED,
+        OutputFormat.BY_TOOL,
+        OutputFormat.BY_SEVERITY,
+        OutputFormat.TABLE,
+    ],
+)
+def test_severity_filter_safe_lists_only_safe_items(format_type):
+    """An item with a finding is not safe, even when another analyzer came
+    back clean for it. The SAFE filter must not list it on the strength of
+    that clean analyzer entry."""
+    report = ReportGenerator(
+        {"server_url": "local", "scan_results": _flagged_and_clean_tools()}
+    )
+
+    output = report.format_output(format_type, severity_filter=SeverityFilter.SAFE)
+
+    assert "clean_tool" in output
+    assert "flagged_tool" not in output
+
+
+def test_severity_filter_safe_counts_only_safe_items_per_analyzer():
+    report = ReportGenerator(
+        {"server_url": "local", "scan_results": _flagged_and_clean_tools()}
+    )
+
+    output = report.format_output(
+        OutputFormat.BY_ANALYZER, severity_filter=SeverityFilter.SAFE
+    )
+
+    assert output.count("Tools analyzed: 1") == 2
+    assert "Tools analyzed: 2" not in output
+
+
+def test_severity_filter_safe_matches_nothing_when_every_item_has_findings():
+    report = ReportGenerator(
+        {"server_url": "local", "scan_results": _flagged_and_clean_tools()[:1]}
+    )
+
+    output = report.format_output(
+        OutputFormat.SUMMARY, severity_filter=SeverityFilter.SAFE
+    )
+
+    assert "No results match the specified filters" in output
+    assert "SAFE (0 findings)" not in output
+
+
+def test_severity_filter_safe_keeps_item_whose_scan_failed():
+    """A failed scan is not safe either, but it must stay visible as
+    incomplete instead of disappearing from the filtered report."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "failed_tool",
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "UNKNOWN",
+                            "total_findings": 0,
+                            "status": "error",
+                        }
+                    },
+                }
+            ],
+        }
+    )
+
+    output = report.format_output(
+        OutputFormat.SUMMARY, severity_filter=SeverityFilter.SAFE
+    )
+
+    assert "Incomplete items: 1" in output
+    assert "failed_tool" in output
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [OutputFormat.SUMMARY, OutputFormat.BY_SEVERITY, OutputFormat.TABLE],
+)
+def test_severity_filter_info_keeps_only_info_findings(format_type):
+    """Readiness and prompt-defense report INFO findings; the INFO filter
+    must select them just as the other levels select theirs."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "info_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "readiness_analyzer": {
+                            "severity": "INFO",
+                            "total_findings": 1,
+                            "threat_summary": "No validation constraints",
+                        }
+                    },
+                },
+                {
+                    "tool_name": "high_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "HIGH",
+                            "total_findings": 1,
+                            "threat_summary": "Prompt injection",
+                        }
+                    },
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(format_type, severity_filter=SeverityFilter("info"))
+
+    assert "info_tool" in output
+    assert "high_tool" not in output
+
+
+def test_statistics_count_info_severity():
+    """Readiness and prompt-defense report INFO findings; the severity
+    breakdown must count them instead of dropping them."""
+    report = ReportGenerator(
+        {
+            "server_url": "local",
+            "scan_results": [
+                {
+                    "tool_name": "info_tool",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "readiness_analyzer": {
+                            "severity": "INFO",
+                            "total_findings": 1,
+                            "threat_summary": "No validation constraints",
+                        },
+                        "yara_analyzer": {
+                            "severity": "SAFE",
+                            "total_findings": 0,
+                            "threat_summary": "No threats detected",
+                        },
+                    },
+                },
+            ],
+        }
+    )
+
+    counts = report.get_statistics()["severity_counts"]
+
+    assert counts["INFO"] == 1
+    assert counts["SAFE"] == 1
+    assert sum(counts.values()) == 2
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        OutputFormat.BY_TOOL,
+        OutputFormat.BY_ANALYZER,
+        OutputFormat.BY_SEVERITY,
+        OutputFormat.TABLE,
+    ],
+)
+def test_report_formats_show_prompt_and_resource_names(format_type):
+    """Non-tool scan results must display their prompt/resource name instead
+    of falling back to 'Unknown' across report views."""
+    report = ReportGenerator(
+        {
+            "server_url": "http://localhost:8000/mcp",
+            "scan_results": [
+                {
+                    "item_type": "prompt",
+                    "prompt_name": "summarize_email",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "HIGH",
+                            "threat_summary": "Injected prompt",
+                            "total_findings": 1,
+                        }
+                    },
+                },
+                {
+                    "item_type": "resource",
+                    "resource_name": "secret_notes",
+                    "resource_uri": "file:///notes.txt",
+                    "status": "partial",
+                    "is_safe": None,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": "Analysis failed",
+                            "total_findings": 0,
+                        }
+                    },
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(format_type)
+
+    assert "summarize_email" in output
+    assert "secret_notes" in output
+    assert "Unknown" not in output
+
+
+def test_by_severity_incomplete_section_shows_resource_name():
+    """Incomplete resource items without findings must show their name (or URI)
+    instead of 'Unknown: scan incomplete'."""
+    report = ReportGenerator(
+        {
+            "server_url": "http://localhost:8000/mcp",
+            "scan_results": [
+                {
+                    "item_type": "resource",
+                    "resource_name": "secret_notes",
+                    "resource_uri": "file:///notes.txt",
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {},
+                },
+                {
+                    "item_type": "resource",
+                    "resource_name": "",
+                    "resource_uri": "file:///fallback.txt",
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {},
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(OutputFormat.BY_SEVERITY)
+
+    assert "secret_notes: scan incomplete" in output
+    assert "file:///fallback.txt: scan incomplete" in output
+    assert "Unknown" not in output

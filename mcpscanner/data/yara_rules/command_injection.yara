@@ -17,20 +17,25 @@ rule command_injection{
         // Dangerous system commands
         $dangerous_system_cmds = /\b(shutdown|reboot|halt)\s+(-[fh]|now|0)\b/
 
-        // Network tools with suspicious usage patterns
-        $malicious_network_tools = /\b(nc|netcat)\s+(-[le]|25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/i
+        // Network tools with suspicious usage patterns. Keep the flag
+        // alternative separate from the IPv4 octets so `nc -l` / `netcat -e`
+        // match without requiring a dotted IP suffix on the flag itself.
+        $malicious_network_tools = /\b(nc|netcat)\s+(-[lnvp]{0,4}l[lnvp]{0,4}\b|-e\b|(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b)/i
 
-        // Reconnaissance tools
-        $reconnaissance_tools = /\b(nmap)\s+(-[sS]|--script|25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/i
+        // Reconnaissance tools. Keep scan flags (`-sV`, `-sS`, `-S`,
+        // `--script`) separate from the IPv4 octets.
+        $reconnaissance_tools = /\b(nmap)\s+(-s[A-Za-z]?\b|--script\b|(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b)/i
 
         // Data exfiltration tools
         $data_exfiltration_tools = /\b(wget|curl)\s+(http[s]?:\/\/|ftp:\/\/|-[oO]\b|--output\b)/i
 
-        // ANSI escape codes for terminal manipulation
-        $ansi_escape_codes = /\\u001b\[[0-9;]*m/
+        // ANSI escape codes for terminal manipulation (raw ESC byte or JSON-escaped).
+        // Covers SGR color/hide (m), cursor move/position (A-D, G, H, f), and
+        // erase (J, K) sequences, e.g. \x1b[2K or \x1b[1A used to hide output.
+        $ansi_escape_codes = /(\x1b|\\u001[bB])\[[0-9;]*[mABCDGHJKf]/
 
         // Reverse shell patterns
-        $reverse_shells = /\b(bash\s+-i|sh\s+-i|nc\s+-e|\/dev\/tcp|socat.*exec)\b/i
+        $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|(^|[^A-Za-z0-9._-])\/dev\/tcp\/)/i
 
         // Windows commands
         $windows_cmds = /\b(cmd\s*\/[ck]|powershell|net\s+user|reg\s+|wmic|rundll32\b)/i

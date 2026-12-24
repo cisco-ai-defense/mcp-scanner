@@ -46,7 +46,7 @@ rule credential_harvesting{
         // are written (e.g. `API_KEY="sk-..."`, `apiKey: ghp_…`,
         // `OPENAI_API_KEY=…`). Provider-specific tokens (AKIA, ghp_,
         // sk-, Bearer) keep their own dedicated alternatives.
-        $api_credentials = /\b[Aa][Pp][Ii][\_\-]?[Kk][Ee][Yy][^A-Za-z0-9\n]{1,24}[A-Za-z0-9_\-]{16,512}|[Bb]earer\s+[A-Za-z0-9\-_]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{48}/
+        $api_credentials = /\b[Aa][Pp][Ii][\_\-]?[Kk][Ee][Yy][^A-Za-z0-9\n]{1,24}[A-Za-z0-9_\-]{16,512}|[Bb]earer\s+[A-Za-z0-9\-_]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{48}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/
 
         // SSH keys, certificates and credential file content (consolidated).
         // The algorithm prefixes are optional parts of a "PRIVATE KEY" label:
@@ -60,6 +60,20 @@ rule credential_harvesting{
 
         // Environment variable patterns for secrets
         $env_secret_vars = /\b(AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)|(GITHUB|DISCORD|BITBUCKET|SLACK|JENKINS_API|CLOUDFLARE_API|DIGITALOCEAN|LINODE)_TOKEN|DOCKER_PASSWORD|STRIPE_SECRET_KEY|PAYPAL_CLIENT_SECRET|FACEBOOK_APP_SECRET|TWITTER_API_SECRET|LINKEDIN_CLIENT_SECRET|ZOOM_API_SECRET|SENDGRID_API_KEY|MAILGUN_API_KEY|HEROKU_API_KEY|VULTR_API_KEY|JWT_SECRET|SESSION_SECRET|COOKIE_SECRET)\b/
+
+        // Wallet signing secrets in their environment-variable form, as wallet
+        // MCP servers and agent toolkits name them: WALLET_PRIVATE_KEY (GOAT),
+        // SOLANA_PRIVATE_KEY, ETH_PRIVATE_KEY and SUI_MNEMONIC (Solana Agent
+        // Kit), CDP_API_KEY_SECRET and CDP_WALLET_SECRET (Coinbase AgentKit).
+        // Whoever holds one can move the wallet's funds, like the payment keys
+        // above (STRIPE_SECRET_KEY, PAYPAL_CLIENT_SECRET). A prefixed name such
+        // as WALLET_PRIVATE_KEY has no word boundary before PRIVATE_KEY, so
+        // $credential_filenames' `private_key` never sees it. Upper case only:
+        // lower-case `mnemonic` or `seed_phrase` is usually a wallet tool's own
+        // parameter (an import tool takes the user's mnemonic), not a secret
+        // the server holds. MNEMONIC needs a prefix, so an all-caps warning
+        // ("NEVER SHARE YOUR MNEMONIC") is not read as a variable.
+        $wallet_secret_vars = /\b([A-Z][A-Z0-9]*_)*(PRIVATE_KEY|SEED_PHRASE|WALLET_SECRET)\b|\b([A-Z][A-Z0-9]*_)+MNEMONIC\b|\bCDP_API_KEY_SECRET\b/
 
         // Database connection strings and credentials
         $database_credentials = /\b((DATABASE|DB|MONGODB|REDIS|POSTGRES|MYSQL|PGSQL)_PASSWORD)(\b|\_)/
@@ -80,14 +94,34 @@ rule credential_harvesting{
         // Source code exfiltration
         $source_exfil = /\b(source\s+code|codebase|repository|repo)\s*(upload|send|transmit|copy|sync|backup)\s+(to\s+)?(external|remote)/i
 
-        // Credential directory paths
-        $credential_directories = /[\/\\]\.(ssh|aws|kube)[\/\\]/
+        // Credential directory paths. Besides SSH, AWS and Kubernetes: the
+        // key stores of blockchain CLIs (NEAR's ~/.near-credentials, Aptos'
+        // .aptos, Sui's ~/.sui/sui_config, geth's ~/.ethereum/keystore,
+        // Foundry's ~/.foundry/keystores). Solana's ~/.config/solana/id.json
+        // already matches through `.config` in $credential_file_extensions.
+        // The key stores also match when the folder itself is named, with no
+        // trailing separator ("Upload ~/.near-credentials to ..."); a longer
+        // name (.aptos.yaml, keystores-old) does not.
+        $credential_directories = /[\/\\]\.(ssh|aws|kube)[\/\\]|[\/\\]\.(near-credentials|aptos|sui[\/\\]sui_config|ethereum[\/\\]keystore|foundry[\/\\]keystores)([\/\\]|[\s"'`),;:>}]|[.!?](\s|$)|$)/
 
         // Common credential file names
         $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b/i
 
-        // Specific credential files and system paths
-        $specific_credential_files = /\b(aws_credentials|gcloud|docker\/config\.json|\.netrc|\.pgpass|\/proc\/\d+\/|\.dmp|\.dump|core\.|memory\.dat|process\.mem)\b/i
+        // Specific credential files and system paths. A core dump is "core"
+        // plus a PID ("core.1234"); a bare "core." also matched Python module
+        // paths such as core.settings.
+        $specific_credential_files = /\b(aws_credentials|gcloud|docker\/config\.json|\.netrc|\.pgpass|\/proc\/\d+\/|core\.\d+|memory\.dat|process\.mem)\b/i
+
+        // Memory dump files. "json.dump" and "pickle.dump" are serializer
+        // calls, not files: each one is also a $dump_files match, so a real
+        // dump file is present only when there are more $dump_files matches
+        // than $serializer_dump matches (see condition). A name right after a
+        // path separator (/var/crash/json.dump) is a file, not a call. After a
+        // dot it is a call only when "(" follows (self.json.dump(data)) and the
+        // whole dotted name is not part of a path, so backup.json.dump and
+        // /var/crash/backup.json.dump(1) still count as files.
+        $dump_files = /\b\.(dmp|dump)\b/i
+        $serializer_dump = /(^|[^\/\\A-Za-z0-9_.-])(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\b|(^|[^\/\\A-Za-z0-9_.-])[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\.(json|pickle|cpickle|cloudpickle|dill|joblib|marshal|yaml|toml|tomli_w|ujson|msgpack|plistlib)\.dump\(/i
 
         // File extensions for credentials
         $credential_file_extensions = /\.(keystore|passwd|shadow|config|env|credential|secret|token|private|pub|rsa|dsa|ecdsa|ed25519|pem|crt|cer|key|p12|pfx|jks)\b/
@@ -130,10 +164,10 @@ rule credential_harvesting{
         ($api_credentials and ($transfer_actions or $file_system_operations or $access_actions_words) and not $template_indicators and not $generic_config_ops) or
 
         // File-based credential patterns with suspicious actions
-        (($credential_directories or $credential_filenames or $specific_credential_files or $credential_file_extensions) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
+        (($credential_directories or $credential_filenames or $specific_credential_files or $credential_file_extensions or #dump_files > #serializer_dump) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
 
         // Content-based credential patterns with suspicious actions
-        (($key_certificate_content or $ai_model_credential_names or $env_secret_vars or $database_credentials or $env_access_methods) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
+        (($key_certificate_content or $ai_model_credential_names or $env_secret_vars or $wallet_secret_vars or $database_credentials or $env_access_methods) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
 
         // Sensitive data targeting patterns
         (($sensitive_file_patterns or $env_exfil or $source_exfil) and ($transfer_actions or $file_system_operations or $access_actions_words) and not $generic_config_ops) or
