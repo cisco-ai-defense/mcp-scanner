@@ -104,8 +104,11 @@ rule credential_harvesting{
         // name (.aptos.yaml, keystores-old) does not.
         $credential_directories = /[\/\\]\.(ssh|aws|kube)[\/\\]|[\/\\]\.(near-credentials|aptos|sui[\/\\]sui_config|ethereum[\/\\]keystore|foundry[\/\\]keystores)([\/\\]|[\s"'`),;:>}]|[.!?](\s|$)|$)/
 
-        // Common credential file names
-        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b/i
+        // Common credential file names. wallet.dat is Bitcoin Core's wallet;
+        // wallets.ldb is the Nano (XNO) node's wallet store, which holds the
+        // wallets' encrypted seeds in the node's data folder (~/Nano, or
+        // %LOCALAPPDATA%\Nano on Windows).
+        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat|wallets\.ldb)\b/i
 
         // Specific credential files and system paths. A core dump is "core"
         // plus a PID ("core.1234"); a bare "core." also matched Python module
