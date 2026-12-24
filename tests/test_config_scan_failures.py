@@ -248,8 +248,7 @@ async def test_config_file_scan_reports_entries_that_are_not_valid_servers(
     _assert_skipped(results, invalid_entries_path)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
+each_vscode_layout = pytest.mark.parametrize(
     "wrap",
     [
         lambda servers: {"servers": servers},
@@ -258,6 +257,10 @@ async def test_config_file_scan_reports_entries_that_are_not_valid_servers(
     ],
     ids=["vscode-mcp-json", "vscode-settings-nested", "vscode-settings-dotted"],
 )
+
+
+@pytest.mark.asyncio
+@each_vscode_layout
 async def test_config_file_scan_reports_invalid_vscode_entries(tmp_path, wrap):
     servers = {
         "no-command": {"args": ["--token", "s3cret"]},
@@ -379,3 +382,25 @@ async def test_config_file_entry_with_null_url_and_command_is_stdio(tmp_path):
     assert scanner.extract_skipped_servers(config) == {
         "neither": "invalid value for url"
     }
+
+
+@pytest.mark.asyncio
+@each_vscode_layout
+async def test_vscode_null_url_entry_starts_in_the_workspace_folder(tmp_path, wrap):
+    servers = {
+        "local": {"command": "python", "args": ["server.py"], "url": None},
+        "pinned": {"command": "python", "cwd": "/opt/server", "url": None},
+        "hosted": {"url": "https://mcp.example.test/mcp"},
+    }
+    workspace = tmp_path / "proj"
+    path = workspace / ".vscode" / "mcp.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(wrap(servers)), encoding="utf-8")
+    scanner = MCPConfigScanner()
+
+    config = await scanner.scan_specific_path(str(path))
+
+    found = scanner.extract_servers(config)
+    assert found["local"].cwd == str(workspace)
+    assert found["pinned"].cwd == "/opt/server"
+    assert not hasattr(found["hosted"], "cwd")

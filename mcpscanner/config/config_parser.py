@@ -181,12 +181,6 @@ def _resolve_vscode_servers(servers: Any, config_path: str) -> Any:
         except UnresolvedVariableError as e:
             logger.warning(f"Skipping server '{name}' from {config_path}: {e}")
             continue
-        # VS Code starts a workspace stdio server in the workspace folder
-        # when the entry has no cwd of its own.
-        workspace = _vscode_workspace_folder(config_path)
-        is_remote = any(k.lower() in ("url", "serverurl") for k in entry)
-        if workspace and "command" in entry and not is_remote and not entry.get("cwd"):
-            entry["cwd"] = workspace
         resolved[name] = entry
     return resolved
 
@@ -250,6 +244,23 @@ def _sort_server_entries(servers: dict, model: Type[MCPConfig]) -> MCPConfig:
     return result
 
 
+def _parse_vscode_servers(servers: dict, config_path: str) -> MCPConfig:
+    """Resolve and sort the server entries of a VS Code config file.
+
+    VS Code starts a workspace stdio server in the workspace folder when the
+    entry has no cwd of its own. An entry can have a command next to an unusable
+    url, so only the sorted result tells which servers are stdio.
+    """
+    result = _sort_server_entries(
+        _resolve_vscode_servers(servers, config_path), VSCodeMCPConfig
+    )
+    workspace = _vscode_workspace_folder(config_path)
+    for server in result.mcpServers.values():
+        if workspace and isinstance(server, StdioServer) and not server.cwd:
+            server.cwd = workspace
+    return result
+
+
 async def scan_mcp_config_file(path: str) -> MCPConfig:
     """Scan and parse an MCP config file.
 
@@ -275,17 +286,18 @@ async def scan_mcp_config_file(path: str) -> MCPConfig:
         # "mcp" in settings.json, either nested or as the dotted key
         # "mcp.servers"
         if isinstance(config.get("servers"), dict):
-            servers = _resolve_vscode_servers(config["servers"], path)
-            return _sort_server_entries(servers, VSCodeMCPConfig)
+            return _parse_vscode_servers(config["servers"], path)
         mcp_section = config.get("mcp")
         if isinstance(mcp_section, dict) and isinstance(
             mcp_section.get("servers"), dict
         ):
-            servers = _resolve_vscode_servers(mcp_section["servers"], path)
-            return VSCodeConfigFile(mcp=_sort_server_entries(servers, VSCodeMCPConfig))
+            return VSCodeConfigFile(
+                mcp=_parse_vscode_servers(mcp_section["servers"], path)
+            )
         if isinstance(config.get("mcp.servers"), dict):
-            servers = _resolve_vscode_servers(config["mcp.servers"], path)
-            return VSCodeConfigFile(mcp=_sort_server_entries(servers, VSCodeMCPConfig))
+            return VSCodeConfigFile(
+                mcp=_parse_vscode_servers(config["mcp.servers"], path)
+            )
         if isinstance(mcp_section, dict) and isinstance(
             mcp_section.get("mcpServers"), dict
         ):
