@@ -1341,3 +1341,91 @@ def test_statistics_count_info_severity():
     assert counts["INFO"] == 1
     assert counts["SAFE"] == 1
     assert sum(counts.values()) == 2
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        OutputFormat.BY_TOOL,
+        OutputFormat.BY_ANALYZER,
+        OutputFormat.BY_SEVERITY,
+        OutputFormat.TABLE,
+    ],
+)
+def test_report_formats_show_prompt_and_resource_names(format_type):
+    """Non-tool scan results must display their prompt/resource name instead
+    of falling back to 'Unknown' across report views."""
+    report = ReportGenerator(
+        {
+            "server_url": "http://localhost:8000/mcp",
+            "scan_results": [
+                {
+                    "item_type": "prompt",
+                    "prompt_name": "summarize_email",
+                    "status": "completed",
+                    "is_safe": False,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "HIGH",
+                            "threat_summary": "Injected prompt",
+                            "total_findings": 1,
+                        }
+                    },
+                },
+                {
+                    "item_type": "resource",
+                    "resource_name": "secret_notes",
+                    "resource_uri": "file:///notes.txt",
+                    "status": "partial",
+                    "is_safe": None,
+                    "findings": {
+                        "yara_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": "Analysis failed",
+                            "total_findings": 0,
+                        }
+                    },
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(format_type)
+
+    assert "summarize_email" in output
+    assert "secret_notes" in output
+    assert "Unknown" not in output
+
+
+def test_by_severity_incomplete_section_shows_resource_name():
+    """Incomplete resource items without findings must show their name (or URI)
+    instead of 'Unknown: scan incomplete'."""
+    report = ReportGenerator(
+        {
+            "server_url": "http://localhost:8000/mcp",
+            "scan_results": [
+                {
+                    "item_type": "resource",
+                    "resource_name": "secret_notes",
+                    "resource_uri": "file:///notes.txt",
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {},
+                },
+                {
+                    "item_type": "resource",
+                    "resource_name": "",
+                    "resource_uri": "file:///fallback.txt",
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {},
+                },
+            ],
+        }
+    )
+
+    output = report.format_output(OutputFormat.BY_SEVERITY)
+
+    assert "secret_notes: scan incomplete" in output
+    assert "file:///fallback.txt: scan incomplete" in output
+    assert "Unknown" not in output
