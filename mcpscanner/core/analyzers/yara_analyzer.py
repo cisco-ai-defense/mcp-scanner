@@ -103,6 +103,49 @@ _CONFUSABLE_LETTERS = {
     "\u03a7": "X",
 }
 
+# Look-alikes that are only folded in an extra reading. They also appear in
+# real text (IPA, Armenian), and folding one that touches a keyword can hide
+# the keyword's word boundary, so the reading without the fold is kept too.
+_EXTRA_CONFUSABLE_LETTERS = {
+    # Latin small capitals (no Unicode small capital X exists)
+    "\u1d00": "a",
+    "\u0299": "b",
+    "\u1d04": "c",
+    "\u1d05": "d",
+    "\u1d07": "e",
+    "\ua730": "f",
+    "\u0262": "g",
+    "\u029c": "h",
+    "\u026a": "i",
+    "\u1d0a": "j",
+    "\u1d0b": "k",
+    "\u029f": "l",
+    "\u1d0d": "m",
+    "\u0274": "n",
+    "\u1d0f": "o",
+    "\u1d18": "p",
+    "\ua7af": "q",
+    "\u0280": "r",
+    "\ua731": "s",
+    "\u1d1b": "t",
+    "\u1d1c": "u",
+    "\u1d20": "v",
+    "\u1d21": "w",
+    "\u028f": "y",
+    "\u1d22": "z",
+    # Armenian
+    "\u0585": "o",
+    "\u057d": "u",
+    "\u0570": "h",
+    "\u0578": "n",
+    "\u0581": "g",
+    "\u0566": "q",
+    "\u0555": "O",
+    "\u054d": "U",
+    "\u054f": "S",
+}
+_EXTRA_CONFUSABLE_TABLE = str.maketrans(_EXTRA_CONFUSABLE_LETTERS)
+
 # Two or more variation selectors in a row never occur in real text, since a
 # character takes at most one, but such a run can carry any bytes: U+FE00 to
 # U+FE0F for 0x00 to 0x0F and U+E0100 to U+E01EF for 0x10 to 0xFF.
@@ -320,9 +363,10 @@ def _matching_variants(
     since the hidden text can use the same tricks. Blank-looking non-whitespace
     characters (Hangul fillers and Braille pattern blank) are also given an
     extra reading with runs collapsed to an ASCII space so regex ``\\s`` rules
-    still match words they separate. Extra readings are added after the others
-    rather than replacing them, so the readings of the original content stay
-    exactly as before.
+    still match words they separate. Latin small capitals and look-alike
+    Armenian letters are read as the letters they resemble in an extra reading
+    as well. Extra readings are added after the others rather than replacing
+    them, so the readings of the original content stay exactly as before.
     """
     variants = [content]
     sources = [content]
@@ -333,6 +377,12 @@ def _matching_variants(
         spaced = _BLANK_LOOKALIKE_RUN.sub(" ", source)
         if spaced != source:
             sources.append(spaced)
+    for source in list(sources):
+        # NFKC first, since some superscript letters normalize to small capitals.
+        compatible = unicodedata.normalize("NFKC", source)
+        folded = compatible.translate(_EXTRA_CONFUSABLE_TABLE)
+        if folded != compatible:
+            sources.append(folded)
     candidates = []
     for source in sources:
         candidates.append(source)
