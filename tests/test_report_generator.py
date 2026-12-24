@@ -1343,6 +1343,40 @@ def test_statistics_count_info_severity():
     assert sum(counts.values()) == 2
 
 
+def test_statistics_count_every_analyzer_with_results():
+    """Analyzers outside the default list must not be dropped from the statistics."""
+    clean = {"severity": "SAFE", "total_findings": 0}
+    flagged = {"severity": "HIGH", "total_findings": 2}
+    report = ReportGenerator(
+        {
+            "server_url": "behavioral:server.py",
+            "scan_results": [
+                {
+                    "tool_name": "run",
+                    "is_safe": False,
+                    "findings": {
+                        "yara_analyzer": clean,
+                        "behavioral_analyzer": flagged,
+                        "schema_analyzer": clean,
+                    },
+                },
+                {
+                    "tool_name": "list",
+                    "is_safe": True,
+                    "findings": {"behavioral_analyzer": clean},
+                },
+            ],
+        }
+    )
+
+    stats = report.get_statistics()["analyzer_stats"]
+
+    assert stats["behavioral_analyzer"] == {"total": 2, "with_findings": 1}
+    assert stats["schema_analyzer"] == {"total": 1, "with_findings": 0}
+    assert stats["yara_analyzer"] == {"total": 1, "with_findings": 0}
+    assert stats["llm_analyzer"] == {"total": 0, "with_findings": 0}
+
+
 @pytest.mark.parametrize(
     "format_type",
     [
