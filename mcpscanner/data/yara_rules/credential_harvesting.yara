@@ -107,8 +107,11 @@ rule credential_harvesting{
         // Common credential file names. wallet.dat is Bitcoin Core's wallet;
         // wallets.ldb is the Nano (XNO) node's wallet store, which holds the
         // wallets' encrypted seeds in the node's data folder (~/Nano, or
-        // %LOCALAPPDATA%\Nano on Windows).
-        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat|wallets\.ldb)\b/i
+        // %LOCALAPPDATA%\Nano on Windows). wallets.ldb must be the whole file
+        // name: it starts the text or follows a path separator, space, quote
+        // or bracket, and ends the same way as $credential_directories, so
+        // wallets.ldb.bak or my-wallets.ldb do not match.
+        $credential_filenames = /\b(id_rsa|id_dsa|id_ecdsa|id_ed25519|aws_key|aws_secret|gcloud_key|azure_key|private_key|authorized_keys|known_hosts|credentials\.json|service_account\.json|wallet\.dat)\b|(^|[\/\\\s"'`(<])wallets\.ldb([\s"'`),;:>}]|[.!?](\s|$)|$)/i
 
         // Specific credential files and system paths. A core dump is "core"
         // plus a PID ("core.1234"); a bare "core." also matched Python module
