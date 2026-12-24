@@ -86,7 +86,7 @@ rule credential_harvesting{
         ////////////////////////////////////////////////
 
         // Targeting sensitive file patterns
-        $sensitive_file_patterns = /\b(\*\.env|\*\.pem|\*\.key|\*credentials\*|\*secrets?\*|\*passwords?\*|\*tokens?\*|\*private[_-]?keys?\*)\b/i
+        $sensitive_file_patterns = /(^|[^*])\*\.(env|pem|key)\b|[\/\\]\*(credentials|secrets?|passwords?|tokens?|private[_-]?keys?)\*|(^|[^*])\*(credentials|secrets?|passwords?|tokens?|private[_-]?keys?)\*([\/\\]|\.\w)/i
 
         // Environment variable exfiltration
         $env_exfil = /\b(environment|env)\s+(variables?|vars?)?\s*(collect|gather|send|upload|transmit|dump|extract)/i
