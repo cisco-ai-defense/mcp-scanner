@@ -194,11 +194,82 @@ class TestLLMAnalyzer:
         config = Config(llm_provider_api_key="test-api-key")
         analyzer = LLMAnalyzer(config)
 
-        analysis = {"is_malicious": False, "risk_score": 10, "severity": "Low"}
+        analysis = {
+            "threat_analysis": {
+                "malicious_content_detected": False,
+                "overall_risk": "SAFE",
+                "primary_threats": [],
+            }
+        }
 
         findings = analyzer._create_findings_from_threat_analysis(analysis, "safe_tool")
 
         assert len(findings) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {},
+            {"error": "I cannot help with that"},
+            {"threat_analysis": None},
+            {"threat_analysis": {}},
+            {"threat_analysis": {"primary_threats": ["PROMPT INJECTION"]}},
+            {"threat_analysis": {"malicious_content_detected": "false"}},
+        ],
+    )
+    async def test_analyze_reply_without_verdict(self, reply):
+        """A reply without a verdict is reported as an incomplete analysis."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+        response = MagicMock()
+        response.choices = [MagicMock(finish_reason="stop")]
+        response.choices[0].message.content = json.dumps(reply)
+
+        with patch.object(
+            analyzer, "_make_llm_request", AsyncMock(return_value=response)
+        ):
+            findings = await analyzer.analyze(
+                json.dumps({"description": "Example tool"}), {"tool_name": "example"}
+            )
+
+        assert [f.threat_category for f in findings] == ["ANALYZER INFRASTRUCTURE"]
+
+    @pytest.mark.parametrize(
+        "primary_threats", [[], None, ["SAFE"], [None], [{"name": "x"}], 1]
+    )
+    def test_create_findings_malicious_without_named_threat(self, primary_threats):
+        """A malicious verdict stays visible when the model names no threat."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+
+        findings = analyzer._create_findings_from_threat_analysis(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": True,
+                    "primary_threats": primary_threats,
+                }
+            },
+            "example",
+        )
+
+        assert len(findings) == 1
+        assert findings[0].severity == "UNKNOWN"
+        assert findings[0].summary == "Detected 1 threat: unclassified"
+
+    def test_create_findings_with_threat_name_as_string(self):
+        """A single threat name may come without a list around it."""
+        analyzer = LLMAnalyzer(Config(llm_provider_api_key="test-api-key"))
+
+        findings = analyzer._create_findings_from_threat_analysis(
+            {
+                "threat_analysis": {
+                    "malicious_content_detected": True,
+                    "primary_threats": "PROMPT INJECTION",
+                }
+            },
+            "example",
+        )
+
+        assert [f.threat_category for f in findings] == ["PROMPT INJECTION"]
 
     def test_create_findings_from_threat_analysis_malicious_tool(self):
         """Test that findings are created for a malicious tool."""

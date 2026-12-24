@@ -119,6 +119,7 @@ class ApiAnalyzer(BaseAnalyzer):
 
         Raises:
             httpx.HTTPError: If the API request fails.
+            ValueError: If the response is not JSON or has no verdict.
         """
         findings = []
         tool_name = context.get("tool_name", "unknown") if context else "unknown"
@@ -163,8 +164,15 @@ class ApiAnalyzer(BaseAnalyzer):
 
             response.raise_for_status()
             response_json = response.json()
-            is_safe = response_json.get("is_safe", True)
-            classifications = response_json.get("classifications", [])
+            is_safe = (
+                response_json.get("is_safe")
+                if isinstance(response_json, dict)
+                else None
+            )
+            # Without a verdict the content was not checked, so it must not pass as safe
+            if not isinstance(is_safe, bool):
+                raise ValueError("AI Defense response has no is_safe verdict")
+            classifications = response_json.get("classifications") or ["UNCLASSIFIED"]
 
             if not is_safe:
                 self.logger.debug(

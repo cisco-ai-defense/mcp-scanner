@@ -355,22 +355,37 @@ class LLMAnalyzer(BaseAnalyzer):
     def _create_findings_from_threat_analysis(
         self, analysis_result: Dict[str, Any], tool_name: str
     ) -> List[SecurityFinding]:
-        """Create security findings from threat analysis."""
+        """Create security findings from threat analysis.
+
+        Raises:
+            ValueError: If the analysis has no verdict.
+        """
         findings = []
 
-        threat_analysis = analysis_result.get("threat_analysis", {})
-        primary_threats = threat_analysis.get("primary_threats", [])
+        threat_analysis = analysis_result.get("threat_analysis") or {}
+        malicious = threat_analysis.get("malicious_content_detected")
+        # Without a verdict the content was not checked, so it must not pass as safe
+        if not isinstance(malicious, bool):
+            raise ValueError("LLM response has no malicious_content_detected verdict")
 
-        # Only create findings if malicious content is detected AND primary threats are specified
-        if primary_threats and threat_analysis.get(
-            "malicious_content_detected", False
-        ):
+        if malicious:
+            primary_threats = threat_analysis.get("primary_threats")
+            if not isinstance(primary_threats, list):
+                primary_threats = [primary_threats]
+            # Ignore unusable names, but keep the malicious verdict visible
+            primary_threats = [
+                name
+                for name in primary_threats
+                if name and isinstance(name, str) and name != "SAFE"
+            ] or ["UNCLASSIFIED"]
             # Generate threat summary for all findings
             display_names = []
             for threat_name in primary_threats:
                 threat_info = LLM_THREAT_MAPPING.get(threat_name)
                 if threat_info:
                     display_names.append(threat_info["threat_type"])
+                else:
+                    display_names.append(threat_name.lower().replace("_", " "))
 
             if len(display_names) == 1:
                 threat_summary = f"Detected 1 threat: {display_names[0]}"
@@ -391,10 +406,6 @@ class LLMAnalyzer(BaseAnalyzer):
                     category = threat_name
                     display_name = threat_name.lower().replace("_", " ")
                     severity = "UNKNOWN"
-
-                # Skip creating findings only for explicitly SAFE classifications
-                if category == "SAFE":
-                    continue
 
                 finding = SecurityFinding(
                     severity=severity,
