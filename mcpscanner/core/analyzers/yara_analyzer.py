@@ -121,9 +121,10 @@ _SNEAKY_BITS_RUN = re.compile("[\u2062\u2064\u200b]+")
 _BLANK_LOOKALIKE_RUN = re.compile("[\u115f\u1160\u2800\u3164\uffa0]+")
 
 # Semicolon-terminated HTML character references: hex/decimal numeric entities
-# (&#x69;, &#105;) and named entities (&nbsp;, &shy;).
+# (&#x69;, &#105;), with or without leading zeros, and named entities (&nbsp;,
+# &shy;).
 _HTML_ENTITY = re.compile(
-    r"&(?:#(?:[xX]([0-9A-Fa-f]{1,8})|([0-9]{1,8}))|([A-Za-z][A-Za-z0-9]{1,31}));"
+    r"&(?:#(?:[xX]0*([0-9A-Fa-f]{1,8})|0*([0-9]{1,8}))|([A-Za-z][A-Za-z0-9]{1,31}));"
 )
 
 # Contiguous percent-encoded byte runs (%69%67%6e%6f%72%65, %20).
@@ -146,10 +147,13 @@ _ESCAPE_SEQUENCE = re.compile(
 # Paired single-line Markdown emphasis and strikethrough spans (**word**,
 # ig*no*re, _word_, ~~word~~). Opening and closing markers cannot touch
 # interior whitespace or cross newlines, and underscore markers require
-# non-word boundaries so snake_case_names stay intact.
+# non-word boundaries so snake_case_names stay intact. In nested spans that share
+# a marker run (***a** b*), the markers left over belong to the outer span and are
+# kept for the next pass; for stars this is tried after the exact pairs.
 _MARKDOWN_STAR_EMPHASIS = re.compile(r"(?<!\*)(\*{1,3})(?!\s)([^\n*]+)(?<!\s)\1(?!\*)")
+_MARKDOWN_NESTED_STAR_EMPHASIS = re.compile(r"(\*{1,3})(?!\s)([^\n*]+)(?<!\s)\1")
 _MARKDOWN_UNDERSCORE_EMPHASIS = re.compile(
-    r"(?<!\w)(_{1,3})(?!\s)([^\n_]+)(?<!\s)\1(?!\w)"
+    r"(?<!\w)(_*?)(_{1,3})(?!\s)([^\n_]+)(?<!\s)\2(_*)(?!\w)"
 )
 _MARKDOWN_STRIKETHROUGH = re.compile(r"(?<!~)~~(?!\s)([^\n~]+)(?<!\s)~~(?!~)")
 
@@ -271,8 +275,9 @@ def _strip_markdown_emphasis(content: str, underscores: bool = True) -> str:
     """Unwrap paired Markdown emphasis and strikethrough spans in bounded passes."""
     for _ in range(2):
         updated = _MARKDOWN_STAR_EMPHASIS.sub(r"\2", content)
+        updated = _MARKDOWN_NESTED_STAR_EMPHASIS.sub(r"\2", updated)
         if underscores:
-            updated = _MARKDOWN_UNDERSCORE_EMPHASIS.sub(r"\2", updated)
+            updated = _MARKDOWN_UNDERSCORE_EMPHASIS.sub(r"\1\3\4", updated)
         updated = _MARKDOWN_STRIKETHROUGH.sub(r"\1", updated)
         if updated == content:
             break
