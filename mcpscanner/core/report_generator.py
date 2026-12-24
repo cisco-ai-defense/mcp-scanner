@@ -1037,10 +1037,14 @@ class ReportGenerator:
 
             findings = result.get("findings", {})
             for analyzer, data in findings.items():
-                if analyzer in stats["analyzer_stats"]:
-                    stats["analyzer_stats"][analyzer]["total"] += 1
-                    if data.get("total_findings", 0) > 0:
-                        stats["analyzer_stats"][analyzer]["with_findings"] += 1
+                # The analyzers listed above are always shown. Any other one
+                # (behavioral, schema, custom, ...) is added when it has a result.
+                analyzer_stats = stats["analyzer_stats"].setdefault(
+                    analyzer, {"total": 0, "with_findings": 0}
+                )
+                analyzer_stats["total"] += 1
+                if data.get("total_findings", 0) > 0:
+                    analyzer_stats["with_findings"] += 1
 
                 severity = data.get("severity", "SAFE")
                 if severity in stats["severity_counts"]:
