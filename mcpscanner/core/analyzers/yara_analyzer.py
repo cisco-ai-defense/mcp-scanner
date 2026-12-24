@@ -19,6 +19,7 @@
 This module contains the YARA analyzer class for analyzing MCP tools using YARA rules.
 """
 
+import html.entities
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Union
@@ -119,6 +120,43 @@ _SNEAKY_BITS_RUN = re.compile("[\u2062\u2064\u200b]+")
 # U+3164, U+FFA0) and Braille pattern blank (U+2800).
 _BLANK_LOOKALIKE_RUN = re.compile("[\u115f\u1160\u2800\u3164\uffa0]+")
 
+# Semicolon-terminated HTML character references: hex/decimal numeric entities
+# (&#x69;, &#105;), with or without leading zeros, and named entities (&nbsp;,
+# &shy;).
+_HTML_ENTITY = re.compile(
+    r"&(?:#(?:[xX]0*([0-9A-Fa-f]{1,8})|0*([0-9]{1,8}))|([A-Za-z][A-Za-z0-9]{1,31}));"
+)
+
+# Contiguous percent-encoded byte runs (%69%67%6e%6f%72%65, %20).
+_PERCENT_ENCODED_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+
+# Encoded angle brackets are read as spaces, so an escaped tag in documentation
+# ("Escapes &lt;script&gt;") is not turned into a live one, and a keyword right
+# after an encoded bracket still starts at a word boundary.
+_ANGLE_BRACKETS_TO_SPACES = str.maketrans("<>", "  ")
+
+# Literal \uXXXX (including UTF-16 surrogate pairs) and \xXX string escapes.
+# Backslash escapes like \n or \t are left alone so serialized JSON keeps its
+# field and line boundaries.
+_ESCAPE_SEQUENCE = re.compile(
+    r"\\u([dD][89aAbB][0-9A-Fa-f]{2})\\u([dD][c-fC-F][0-9A-Fa-f]{2})"
+    r"|\\u([0-9A-Fa-f]{4})"
+    r"|\\x([0-9A-Fa-f]{2})"
+)
+
+# Paired single-line Markdown emphasis and strikethrough spans (**word**,
+# ig*no*re, _word_, ~~word~~). Opening and closing markers cannot touch
+# interior whitespace or cross newlines, and underscore markers require
+# non-word boundaries so snake_case_names stay intact. In nested spans that share
+# a marker run (***a** b*), the markers left over belong to the outer span and are
+# kept for the next pass; for stars this is tried after the exact pairs.
+_MARKDOWN_STAR_EMPHASIS = re.compile(r"(?<!\*)(\*{1,3})(?!\s)([^\n*]+)(?<!\s)\1(?!\*)")
+_MARKDOWN_NESTED_STAR_EMPHASIS = re.compile(r"(\*{1,3})(?!\s)([^\n*]+)(?<!\s)\1")
+_MARKDOWN_UNDERSCORE_EMPHASIS = re.compile(
+    r"(?<!\w)(_*?)(_{1,3})(?!\s)([^\n_]+)(?<!\s)\2(_*)(?!\w)"
+)
+_MARKDOWN_STRIKETHROUGH = re.compile(r"(?<!~)~~(?!\s)([^\n~]+)(?<!\s)~~(?!~)")
+
 
 def _decoded_or_none(data: bytes) -> Optional[str]:
     """Return ``data`` as text if it is UTF-8 with something visible in it."""
@@ -180,6 +218,87 @@ def _decode_invisible_smuggling(content: str) -> str:
     """
     content = _VARIATION_SELECTOR_RUN.sub(_decode_variation_selectors, content)
     return _SNEAKY_BITS_RUN.sub(_decode_sneaky_bits, content)
+
+
+def _is_usable_codepoint(code: int) -> bool:
+    """Return True for valid Unicode scalar values outside non-whitespace controls."""
+    if code in (0x09, 0x0A, 0x0D):
+        return True
+    if code < 0x20 or 0x7F <= code <= 0x9F or 0xD800 <= code <= 0xDFFF:
+        return False
+    return code <= 0x10FFFF
+
+
+def _readable(text: str) -> str:
+    """Return decoded text with the characters no rule should see replaced.
+
+    Control characters and invalid bytes become soft hyphens, which the later
+    readings remove or treat as a space, so one of them next to or inside a
+    keyword does not keep it hidden. A zero-width space would trigger the rule
+    that looks for those. Angle brackets become spaces.
+    """
+    return "".join(
+        char if _is_usable_codepoint(ord(char)) else "\u00ad" for char in text
+    ).translate(_ANGLE_BRACKETS_TO_SPACES)
+
+
+def _decode_html_entity(match: "re.Match[str]") -> str:
+    """Decode one HTML numeric or named entity, unless it does not exist."""
+    hex_digits, dec_digits, name = match.groups()
+    if name is not None:
+        value = html.entities.html5.get(f"{name};")
+    else:
+        code = int(hex_digits, 16) if hex_digits is not None else int(dec_digits)
+        value = chr(code) if code <= 0x10FFFF else None
+    return match.group(0) if value is None else _readable(value)
+
+
+def _decode_percent_run(match: "re.Match[str]") -> str:
+    """Decode one contiguous percent-encoded UTF-8 byte run."""
+    data = bytes.fromhex(match.group(0).replace("%", ""))
+    return _readable(data.decode("utf-8", "surrogateescape"))
+
+
+def _decode_escape_sequence(match: "re.Match[str]") -> str:
+    """Decode one literal \\uXXXX (or surrogate pair) or \\xXX escape."""
+    high, low, u_hex, x_hex = match.groups()
+    if high is not None and low is not None:
+        code = 0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00)
+    elif u_hex is not None:
+        code = int(u_hex, 16)
+    else:
+        code = int(x_hex, 16)
+    return _readable(chr(code))
+
+
+def _strip_markdown_emphasis(content: str, underscores: bool = True) -> str:
+    """Unwrap paired Markdown emphasis and strikethrough spans in bounded passes."""
+    for _ in range(2):
+        updated = _MARKDOWN_STAR_EMPHASIS.sub(r"\2", content)
+        updated = _MARKDOWN_NESTED_STAR_EMPHASIS.sub(r"\2", updated)
+        if underscores:
+            updated = _MARKDOWN_UNDERSCORE_EMPHASIS.sub(r"\1\3\4", updated)
+        updated = _MARKDOWN_STRIKETHROUGH.sub(r"\1", updated)
+        if updated == content:
+            break
+        content = updated
+    return content
+
+
+def _decode_encoded_text(content: str) -> str:
+    """Decode encoded text into a plain reading for matching.
+
+    Undoes a single bounded pass of HTML character references, percent-encoded
+    UTF-8 runs, and literal ``\\uXXXX``/``\\xXX`` escapes. Encoded angle brackets
+    become spaces.
+    """
+    if "&" in content:
+        content = _HTML_ENTITY.sub(_decode_html_entity, content)
+    if "%" in content:
+        content = _PERCENT_ENCODED_RUN.sub(_decode_percent_run, content)
+    if "\\" in content:
+        content = _ESCAPE_SEQUENCE.sub(_decode_escape_sequence, content)
+    return content
 
 
 def _normalize_for_matching(
@@ -315,6 +434,13 @@ def _matching_variants(
     them treated as invisible characters, so "ig\\ufe0fnore" is matched as
     "ignore" without changing how visible text is scanned.
 
+    When the content hides keywords with HTML entities, percent-encoding,
+    ``\\uXXXX``/``\\xXX`` escapes, or Markdown emphasis, the same readings are
+    made again with the encoding undone, then with the ``*`` and ``~~`` markers
+    removed, and then with the ``_`` markers removed as well. They are kept apart
+    because a marker can be part of the code a rule looks for, as in
+    ``__import__``.
+
     When the content hides a message with variation-selector smuggling or
     Sneaky Bits, the same readings are made again with that message decoded,
     since the hidden text can use the same tricks. Blank-looking non-whitespace
@@ -329,6 +455,15 @@ def _matching_variants(
     decoded = _decode_invisible_smuggling(content)
     if decoded != content:
         sources.append(decoded)
+    for source in list(sources):
+        unwrapped = _decode_encoded_text(source)
+        for reading in (
+            unwrapped,
+            _strip_markdown_emphasis(unwrapped, underscores=False),
+            _strip_markdown_emphasis(unwrapped),
+        ):
+            if reading not in sources:
+                sources.append(reading)
     for source in list(sources):
         spaced = _BLANK_LOOKALIKE_RUN.sub(" ", source)
         if spaced != source:
