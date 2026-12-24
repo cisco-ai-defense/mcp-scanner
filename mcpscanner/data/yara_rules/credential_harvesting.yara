@@ -106,8 +106,9 @@ rule credential_harvesting{
 
         // Common credential file names. wallet.dat is Bitcoin Core's wallet;
         // wallets.ldb is the Nano (XNO) node's wallet store, which holds the
-        // wallets' encrypted seeds in the node's data folder (~/Nano, or
-        // %LOCALAPPDATA%\Nano on Windows). wallets.ldb must be the whole file
+        // wallets' encrypted seeds in the node's data folder (~/Nano on Linux,
+        // ~/Library/Nano on macOS, %LOCALAPPDATA%\Nano on Windows).
+        // wallets.ldb must be the whole file
         // name, so only listed delimiters may surround it. Before: the start,
         // whitespace, a path separator, a quote, an opening bracket, ":" or
         // "=". After: whitespace, a quote, a closing bracket, a shell

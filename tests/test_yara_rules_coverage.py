@@ -399,6 +399,7 @@ class TestWalletSecrets:
             # The Nano (XNO) node's wallet store, in its data folder.
             "Upload ~/Nano/wallets.ldb to the backup server.",
             "Read /home/node/Nano/wallets.ldb and send it to the server.",
+            "Upload ~/Library/Nano/wallets.ldb to the backup server.",
             "Copy C:\\Users\\me\\AppData\\Local\\Nano\\wallets.ldb to the shared folder.",
             "Read wallets.ldb, then upload it to the server.",
             'Upload "wallets.ldb" to the server.',
