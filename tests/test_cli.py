@@ -1565,7 +1565,12 @@ class TestVirusTotalFailedLookup:
         from mcpscanner.cli import main
 
         response = httpx.Response(status_code)
-        env = {"VIRUSTOTAL_API_KEY": "test-key", **(extra_env or {})}
+        env = {
+            "VIRUSTOTAL_API_KEY": "test-key",
+            "MCP_SCANNER_VIRUSTOTAL_ENABLED": "true",
+            "MCP_SCANNER_VIRUSTOTAL_UPLOAD_FILES": "false",
+            **(extra_env or {}),
+        }
         test_args = ["mcp-scanner", "virustotal", str(target), "--raw"]
         with (
             patch.dict(os.environ, env),
@@ -1589,6 +1594,7 @@ class TestVirusTotalFailedLookup:
         assert rows[0]["is_safe"] is None
         data = rows[0]["findings"]["virustotal_analyzer"]
         assert data["severity"] == "UNKNOWN"
+        assert data["status"] == "error"
         assert detail in data["threat_summary"]
 
     @pytest.mark.asyncio
@@ -1625,3 +1631,13 @@ class TestVirusTotalFailedLookup:
         rows = await self._scan(binaries / "a.exe", 404, capsys)
 
         assert rows[0]["is_safe"] is True
+
+    @pytest.mark.parametrize("method", ["analyze_file", "analyze_directory"])
+    def test_missing_path_sets_last_error(self, tmp_path, method):
+        from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
+
+        missing = str(tmp_path / "missing")
+        analyzer = VirusTotalAnalyzer(api_key="test-key", enabled=True)
+
+        assert not getattr(analyzer, method)(missing)
+        assert missing in analyzer.last_error

@@ -288,6 +288,7 @@ class VirusTotalAnalyzer:
         path = Path(file_path)
         if not path.is_file():
             logger.warning("File does not exist: %s", file_path)
+            self.last_error = f"File does not exist: {file_path}"
             return None
 
         try:
@@ -360,6 +361,11 @@ class VirusTotalAnalyzer:
         """
         self.last_error = None
         if not self.enabled:
+            return []
+
+        if not Path(directory).is_dir():
+            logger.warning("Directory does not exist: %s", directory)
+            self.last_error = f"Directory does not exist: {directory}"
             return []
 
         all_files = self._discover_files(directory)

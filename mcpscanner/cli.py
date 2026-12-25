@@ -2744,6 +2744,7 @@ async def main():
                             "threat_names": [],
                             "total_findings": 0,
                             "mcp_taxonomies": [],
+                            "status": "error",
                         }
                     },
                 })
