@@ -106,3 +106,45 @@ async def test_stdio_session_launches_executable_path_with_space(
     assert launched[0].command == server_with_space
     assert launched[0].args == []
     assert os.path.isfile(launched[0].command)
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_windows_semantics_removes_quotes_and_keeps_backslashes(quote):
+    command = (
+        rf"{quote}C:\no such dir\node.exe{quote} "
+        rf"{quote}C:\my files\server.js{quote} --port 8080"
+    )
+
+    assert split_embedded_args(command, [], True) == (
+        r"C:\no such dir\node.exe",
+        [r"C:\my files\server.js", "--port", "8080"],
+    )
+
+
+def test_windows_semantics_keeps_quotes_inside_an_argument():
+    command = r"""node C:\O'Brien\server.js {"a":1}"""
+
+    assert split_embedded_args(command, [], True) == (
+        "node",
+        [r"C:\O'Brien\server.js", '{"a":1}'],
+    )
+
+
+@pytest.mark.asyncio
+async def test_stdio_session_passes_windows_quoted_args_without_quotes():
+    launched = []
+
+    def fake_stdio_client(params, errlog=None):
+        launched.append(params)
+        raise RuntimeError("stop after recording the launch")
+
+    scanner = Scanner(Config())
+    server = StdioServer(
+        command=f'"{sys.executable}" "my server.py"', expand_vars="windows"
+    )
+    with patch("mcpscanner.core.scanner.stdio_client", fake_stdio_client):
+        with pytest.raises(MCPConnectionError):
+            await scanner._get_stdio_session(server, timeout=5)
+
+    assert launched[0].command == sys.executable
+    assert launched[0].args == ["my server.py"]
