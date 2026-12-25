@@ -287,12 +287,20 @@ class ProtocolAnalyzer(BaseAnalyzer):
         try:
             ct = resp.headers.get("content-type", "").lower()
             if "text/event-stream" in ct:
-                for line in resp.text.split("\n"):
+                # A blank line ends an event; its data lines are joined.
+                data: List[str] = []
+                for line in [*resp.text.split("\n"), ""]:
                     if line.startswith("data:"):
+                        data.append(line[5:])
+                    elif data and not line.strip():
                         try:
-                            return json.loads(line[5:])
-                        except json.JSONDecodeError:
-                            continue
+                            message = json.loads("\n".join(data))
+                            # Notifications can precede the response.
+                            if not (isinstance(message, dict) and "method" in message):
+                                return message
+                        except ValueError:
+                            pass
+                        data = []
             return resp.json()
         except Exception:
             return None
@@ -347,7 +355,8 @@ class ProtocolAnalyzer(BaseAnalyzer):
 
         if tools_response.status_code == 200:
             body = self._parse_body(tools_response)
-            if body and not (isinstance(body, dict) and body.get("error")):
+            result = body.get("result") if isinstance(body, dict) else None
+            if isinstance(result, dict) and isinstance(result.get("tools"), list):
                 return [
                     self.create_security_finding(
                         severity="MEDIUM",

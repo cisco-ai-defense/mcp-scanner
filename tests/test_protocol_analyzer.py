@@ -435,3 +435,74 @@ def test_parse_body_accepts_sse_data_with_or_without_space(prefix):
     )
 
     assert ProtocolAnalyzer()._parse_body(response) == payload
+
+
+def _sse_response(*events: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content="".join(f"{event}\r\n\r\n" for event in events).encode(),
+    )
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        ['data: {"jsonrpc": "2.0", "id": 1,\r\ndata: "result": {"tools": []}}'],
+        ["data: [DONE]", 'data: {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}'],
+        [
+            "data:" + "1" * 5000,
+            'data: {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}',
+        ],
+        [
+            'data: {"jsonrpc": "2.0", "method": "notifications/message", "params": {}}',
+            'data: {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}',
+        ],
+    ],
+    ids=["split-event", "non-json-event", "oversized-integer", "notification-first"],
+)
+def test_parse_body_finds_the_response_in_an_sse_stream(events):
+    """Multi-line events are joined and events that are not a response skipped."""
+    assert ProtocolAnalyzer()._parse_body(_sse_response(*events)) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"tools": []},
+    }
+
+
+def test_parse_body_reads_last_sse_event_without_trailing_blank_line():
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=b'data: {"jsonrpc": "2.0", "id": 1, "result": {}}',
+    )
+
+    assert ProtocolAnalyzer()._parse_body(response) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"tools": [{"name": "t"}]}, ["MCPS-002"]),
+        ({"tools": []}, ["MCPS-002"]),
+        ({}, []),
+        (None, []),
+    ],
+)
+@pytest.mark.parametrize("sse", [True, False])
+def test_check_auth_requires_a_tool_list(result, expected, sse):
+    """A 200 response without a tool list does not show tools are exposed."""
+    body = {"jsonrpc": "2.0", "id": 1, "result": result}
+    response = (
+        _sse_response(f"data:{json.dumps(body)}")
+        if sse
+        else httpx.Response(200, json=body)
+    )
+
+    findings = ProtocolAnalyzer()._check_auth(response)
+
+    assert [finding.details["check_id"] for finding in findings] == expected
