@@ -16,6 +16,8 @@
 
 """Unit tests for CLI module."""
 
+import os
+import httpx
 import pytest
 import json
 import tempfile
@@ -1553,3 +1555,89 @@ class TestStaticSubcommandAnalyzerCoverage:
         err = capsys.readouterr().err
         assert "prompt_defense analyzer is not supported by the static" in err
         assert "yara analyzer is not supported" not in err
+
+
+class TestVirusTotalFailedLookup:
+    """A file VirusTotal could not check must not be reported as clean."""
+
+    @staticmethod
+    async def _scan(target, status_code, capsys, extra_env=None):
+        from mcpscanner.cli import main
+
+        response = httpx.Response(status_code)
+        env = {
+            "VIRUSTOTAL_API_KEY": "test-key",
+            "MCP_SCANNER_VIRUSTOTAL_ENABLED": "true",
+            "MCP_SCANNER_VIRUSTOTAL_UPLOAD_FILES": "false",
+            **(extra_env or {}),
+        }
+        test_args = ["mcp-scanner", "virustotal", str(target), "--raw"]
+        with (
+            patch.dict(os.environ, env),
+            patch("sys.argv", test_args),
+            patch("httpx.Client.get", return_value=response),
+            patch("httpx.Client.post", return_value=response),
+        ):
+            await main()
+        return json.loads(capsys.readouterr().out)
+
+    @pytest.fixture
+    def binaries(self, tmp_path):
+        for name in ("a.exe", "b.exe"):
+            (tmp_path / name).write_bytes(b"MZ\x00\x01" + name.encode())
+        return tmp_path
+
+    @staticmethod
+    def _assert_failed_row(rows, detail):
+        assert len(rows) == 1
+        assert rows[0]["status"] == "failed"
+        assert rows[0]["is_safe"] is None
+        data = rows[0]["findings"]["virustotal_analyzer"]
+        assert data["severity"] == "UNKNOWN"
+        assert data["status"] == "error"
+        assert detail in data["threat_summary"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status_code,reason",
+        [(401, "auth_error"), (429, "rate_limit"), (500, "api_error")],
+    )
+    async def test_file_lookup_error(self, binaries, status_code, reason, capsys):
+        rows = await self._scan(binaries / "a.exe", status_code, capsys)
+
+        self._assert_failed_row(rows, reason)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [401, 500])
+    async def test_directory_lookup_error(self, binaries, status_code, capsys):
+        rows = await self._scan(binaries, status_code, capsys)
+
+        self._assert_failed_row(rows, "2 of 2 file(s)")
+
+    @pytest.mark.asyncio
+    async def test_failed_upload(self, binaries, capsys):
+        # 404: the hash is unknown, and the upload that follows fails too.
+        rows = await self._scan(
+            binaries / "a.exe",
+            404,
+            capsys,
+            {"MCP_SCANNER_VIRUSTOTAL_UPLOAD_FILES": "true"},
+        )
+
+        self._assert_failed_row(rows, "upload")
+
+    @pytest.mark.asyncio
+    async def test_unknown_hash_without_upload_is_unchanged(self, binaries, capsys):
+        rows = await self._scan(binaries / "a.exe", 404, capsys)
+
+        assert rows[0]["is_safe"] is True
+
+    @pytest.mark.parametrize("method", ["analyze_file", "analyze_directory"])
+    def test_missing_path_sets_last_error(self, tmp_path, method):
+        from mcpscanner.core.analyzers.virustotal_analyzer import VirusTotalAnalyzer
+
+        missing = str(tmp_path / "missing")
+        analyzer = VirusTotalAnalyzer(api_key="test-key", enabled=True)
+
+        assert not getattr(analyzer, method)(missing)
+        assert missing in analyzer.last_error

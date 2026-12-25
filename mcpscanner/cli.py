@@ -2726,7 +2726,29 @@ async def main():
                         "is_safe": False,
                         "findings": {"virustotal_analyzer": analyzer_finding},
                     })
-            else:
+
+            if analyzer.last_error:
+                # Something was not checked, so this is not a clean result.
+                results.append({
+                    "tool_name": scan_path,
+                    "tool_description": (
+                        f"VirusTotal scan of {os.path.basename(scan_path)} "
+                        f"failed: {analyzer.last_error}"
+                    ),
+                    "status": "failed",
+                    "is_safe": None,
+                    "findings": {
+                        "virustotal_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": f"Not checked: {analyzer.last_error}",
+                            "threat_names": [],
+                            "total_findings": 0,
+                            "mcp_taxonomies": [],
+                            "status": "error",
+                        }
+                    },
+                })
+            elif not findings:
                 results.append({
                     "tool_name": scan_path,
                     "tool_description": f"VirusTotal scan of {os.path.basename(scan_path)}",
