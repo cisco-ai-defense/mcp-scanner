@@ -105,6 +105,12 @@ def _enrich_function_context_from_supplemental(
             primary.reachable_functions.append(name)
             seen_reach.add(name)
 
+    from .alignment.alignment_response_validator import (
+        _extract_namespace_aliases,
+        _is_known_external_sink,
+    )
+
+    pri_aliases = _extract_namespace_aliases(primary)
     supplemental_by_name = {
         _flow_param_name(flow): flow
         for flow in supplemental.parameter_flows
@@ -119,6 +125,20 @@ def _enrich_function_context_from_supplemental(
             continue
         if sflow.get("reaches_external"):
             flow["reaches_external"] = True
+        sup_ext = list(sflow.get("external_calls") or [])
+        if sup_ext:
+            if "external_calls" in flow and isinstance(
+                flow["external_calls"], list
+            ):
+                base_ext = list(flow["external_calls"])
+            else:
+                base_ext = [
+                    str(c)
+                    for c in (flow.get("reaches_calls") or [])
+                    if isinstance(c, str)
+                    and _is_known_external_sink(c, aliases=pri_aliases)
+                ]
+            flow["external_calls"] = _merge_unique_preserve_order(base_ext, sup_ext)
         flow["reaches_calls"] = _merge_unique_preserve_order(
             list(flow.get("reaches_calls") or []),
             list(sflow.get("reaches_calls") or []),
@@ -132,6 +152,22 @@ def _enrich_function_context_from_supplemental(
             pval = dict(pri_pf.get(pname) or {})
             if sval.get("reaches_external"):
                 pval["reaches_external"] = True
+            sup_ext = list(sval.get("external_calls") or [])
+            if sup_ext:
+                if "external_calls" in pval and isinstance(
+                    pval["external_calls"], list
+                ):
+                    base_ext = list(pval["external_calls"])
+                else:
+                    base_ext = [
+                        str(c)
+                        for c in (pval.get("reaches_calls") or [])
+                        if isinstance(c, str)
+                        and _is_known_external_sink(c, aliases=pri_aliases)
+                    ]
+                pval["external_calls"] = _merge_unique_preserve_order(
+                    base_ext, sup_ext
+                )
             pval["reaches_calls"] = _merge_unique_preserve_order(
                 list(pval.get("reaches_calls") or []),
                 list(sval.get("reaches_calls") or []),

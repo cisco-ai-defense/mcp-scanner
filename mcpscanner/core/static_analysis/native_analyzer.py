@@ -5122,7 +5122,12 @@ class NativeAnalyzer:
         dangerous_refs: Set[str],
         instance_map: Dict[str, str],
     ) -> Set[str]:
-        """Return dangerous callee refs matching a handler call site."""
+        """Return dangerous callee refs matching a handler call site.
+
+        Matches exact references, instance-map-resolved ``obj.method`` calls,
+        and dotted-suffix matches without collapsing unrelated receivers that
+        happen to share the same leaf method name.
+        """
         matched: Set[str] = set()
         if call in dangerous_refs:
             matched.add(call)
@@ -5132,13 +5137,8 @@ class NativeAnalyzer:
                 qualified = f"{instance_map[base]}.{attr}"
                 if qualified in dangerous_refs:
                     matched.add(qualified)
-        call_leaf = call.rsplit(".", 1)[-1]
         for dref in dangerous_refs:
             if call.endswith("." + dref) or dref.endswith("." + call):
-                matched.add(dref)
-                continue
-            dref_leaf = dref.rsplit(".", 1)[-1]
-            if call_leaf == dref_leaf and call_leaf:
                 matched.add(dref)
         return matched
 
@@ -5295,9 +5295,15 @@ class NativeAnalyzer:
         ctx.reachable_functions = reachable_names
 
         if dangerous:
+            from ..analyzers.behavioral.alignment.alignment_response_validator import (
+                _extract_namespace_aliases,
+                _is_known_external_sink,
+            )
+
+            ns_aliases = _extract_namespace_aliases(ctx)
             for flow in ctx.parameter_flows:
                 reaches = flow.get("reaches_calls") or []
-                ext_calls = flow.setdefault("external_calls", [])
+                delegated_sinks: List[str] = []
                 for call in reaches:
                     matched_refs = self._py_matching_dangerous_refs(
                         str(call), dangerous, instance_map
@@ -5306,8 +5312,24 @@ class NativeAnalyzer:
                         flow["reaches_external"] = True
                         for ref in matched_refs:
                             for sink in sorted(sinks_by_ref.get(ref, ())):
-                                if sink not in ext_calls:
-                                    ext_calls.append(sink)
+                                if sink not in delegated_sinks:
+                                    delegated_sinks.append(sink)
+                if delegated_sinks:
+                    if "external_calls" in flow and isinstance(
+                        flow["external_calls"], list
+                    ):
+                        ext_calls = flow["external_calls"]
+                    else:
+                        ext_calls = [
+                            str(c)
+                            for c in reaches
+                            if isinstance(c, str)
+                            and _is_known_external_sink(c, aliases=ns_aliases)
+                        ]
+                        flow["external_calls"] = ext_calls
+                    for sink in delegated_sinks:
+                        if sink not in ext_calls:
+                            ext_calls.append(sink)
 
         self._py_sync_param_flow_summary(ctx)
 
@@ -6126,9 +6148,15 @@ class NativeAnalyzer:
         # lives in the callee. Reflect that (plus transitive sink names) so
         # downstream analysis sees the parameter -> sink data flow.
         if dangerous:
+            from ..analyzers.behavioral.alignment.alignment_response_validator import (
+                _extract_namespace_aliases,
+                _is_known_external_sink,
+            )
+
+            ns_aliases = _extract_namespace_aliases(ctx)
             for flow in ctx.parameter_flows:
                 reaches = flow.get("reaches_calls") or []
-                ext_calls = flow.setdefault("external_calls", [])
+                delegated_sinks: List[str] = []
                 for call in reaches:
                     norm = self._ts_normalize_call_ref(str(call))
                     matched_refs = {
@@ -6142,8 +6170,24 @@ class NativeAnalyzer:
                         flow["reaches_external"] = True
                         for ref in matched_refs:
                             for sink in sorted(sinks_by_ref.get(ref, ())):
-                                if sink not in ext_calls:
-                                    ext_calls.append(sink)
+                                if sink not in delegated_sinks:
+                                    delegated_sinks.append(sink)
+                if delegated_sinks:
+                    if "external_calls" in flow and isinstance(
+                        flow["external_calls"], list
+                    ):
+                        ext_calls = flow["external_calls"]
+                    else:
+                        ext_calls = [
+                            str(c)
+                            for c in reaches
+                            if isinstance(c, str)
+                            and _is_known_external_sink(c, aliases=ns_aliases)
+                        ]
+                        flow["external_calls"] = ext_calls
+                    for sink in delegated_sinks:
+                        if sink not in ext_calls:
+                            ext_calls.append(sink)
 
         self._ts_sync_param_flow_summary(ctx)
 

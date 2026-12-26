@@ -135,32 +135,89 @@ def _build_known_external_sinks() -> Set[str]:
 _KNOWN_EXTERNAL_SINKS = frozenset(_build_known_external_sinks())
 
 
-def _is_known_external_sink(call_name: str) -> bool:
+def _extract_namespace_aliases(func_context: FunctionContext) -> Dict[str, str]:
+    """Extract module namespace aliases from ``func_context.imports``.
+
+    Supports JS/TS (``import * as disk from "fs"``,
+    ``const disk = require("fs")``) and Python (``import subprocess as sp``).
+    """
+    aliases: Dict[str, str] = {}
+    imports = getattr(func_context, "imports", None)
+    if not isinstance(imports, (list, tuple, set)):
+        return aliases
+
+    js_ns = re.compile(
+        r"""import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']"""
+    )
+    js_req = re.compile(
+        r"""(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']([^"']+)["']\s*\)"""
+    )
+    py_alias = re.compile(
+        r"""^\s*import\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)\b"""
+    )
+
+    for entry in imports:
+        if not isinstance(entry, str):
+            continue
+        m = js_ns.search(entry)
+        if m:
+            aliases[m.group(1).lower()] = m.group(2).removeprefix("node:").lower()
+            continue
+        m = js_req.search(entry)
+        if m:
+            aliases[m.group(1).lower()] = m.group(2).removeprefix("node:").lower()
+            continue
+        m = py_alias.search(entry)
+        if m:
+            aliases[m.group(2).lower()] = m.group(1).lower()
+    return aliases
+
+
+def _is_known_external_sink(
+    call_name: str,
+    aliases: Optional[Dict[str, str]] = None,
+) -> bool:
     """Return True if ``call_name`` matches a known external/dangerous sink.
 
-    Matches exact normalized names or dotted-suffix boundaries so benign
-    calls like ``logger.info`` or ``str.strip`` are not treated as sinks.
+    Matches exact normalized names or dotted-suffix boundaries (resolving
+    namespace import aliases when provided) so benign calls like
+    ``logger.info`` or ``unrelated.readFileSync`` are not treated as sinks.
     """
     norm = call_name.replace("::", ".").replace("->", ".").strip().lower()
     if not norm:
         return False
-    if norm in _KNOWN_EXTERNAL_SINKS:
-        return True
-    if "." in norm:
-        return any(
-            norm.endswith("." + sink) for sink in _KNOWN_EXTERNAL_SINKS
-        )
-    return any(
-        sink.rsplit(".", 1)[-1] == norm for sink in _KNOWN_EXTERNAL_SINKS
-    )
+
+    candidates = [norm]
+    if aliases and "." in norm:
+        root, rest = norm.split(".", 1)
+        if root in aliases:
+            candidates.append(f"{aliases[root]}.{rest}")
+
+    for candidate in candidates:
+        if candidate in _KNOWN_EXTERNAL_SINKS:
+            return True
+        if "." in candidate:
+            if any(
+                candidate.endswith("." + sink) for sink in _KNOWN_EXTERNAL_SINKS
+            ):
+                return True
+        elif any(
+            sink.rsplit(".", 1)[-1] == candidate for sink in _KNOWN_EXTERNAL_SINKS
+        ):
+            return True
+    return False
 
 
-def _normalize_external_calls(flow: Dict[str, Any]) -> Set[str]:
+def _normalize_external_calls(
+    flow: Dict[str, Any],
+    aliases: Optional[Dict[str, str]] = None,
+) -> Set[str]:
     """Extract normalized external sink call names from a single flow dict.
 
     When ``external_calls`` is explicitly present, trust only that
     producer-verified list (fail closed if empty). Otherwise fall back to
-    filtering ``reaches_calls`` through :func:`_is_known_external_sink`.
+    filtering ``reaches_calls`` through :func:`_is_known_external_sink`
+    (preserving the actual call spelling for evidence matching).
     """
     if "external_calls" in flow:
         raw_external = flow.get("external_calls")
@@ -180,7 +237,7 @@ def _normalize_external_calls(flow: Dict[str, Any]) -> Set[str]:
         for c in raw_calls
         if isinstance(c, str)
         and (norm := _normalize_call_name(c))
-        and _is_known_external_sink(norm)
+        and _is_known_external_sink(norm, aliases=aliases)
     }
 
 
@@ -197,6 +254,7 @@ def _extract_external_param_flows(
     is absent or empty.
     """
     external_flows: Dict[str, Set[str]] = {}
+    aliases = _extract_namespace_aliases(func_context)
 
     raw_flows = getattr(func_context, "parameter_flows", None)
     if isinstance(raw_flows, list) and raw_flows:
@@ -206,7 +264,7 @@ def _extract_external_param_flows(
             param = flow.get("parameter_name") or flow.get("parameter")
             if not isinstance(param, str) or not param.strip():
                 continue
-            calls = _normalize_external_calls(flow)
+            calls = _normalize_external_calls(flow, aliases=aliases)
             if calls:
                 external_flows.setdefault(param.strip(), set()).update(calls)
         return external_flows
@@ -223,7 +281,7 @@ def _extract_external_param_flows(
                     or info.get("reaches_external") is not True
                 ):
                     continue
-                calls = _normalize_external_calls(info)
+                calls = _normalize_external_calls(info, aliases=aliases)
                 if calls:
                     external_flows.setdefault(param.strip(), set()).update(calls)
 

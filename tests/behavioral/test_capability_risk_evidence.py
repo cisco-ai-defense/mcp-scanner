@@ -407,6 +407,179 @@ server.tool("run_cmd", "Run a command via helper", {}, async (cmd) => {
         assert is_unanalysed(out[3])
         assert is_unanalysed(out[4])
 
+    def test_namespace_alias_resolves_in_fallback_without_leaf_guessing(self):
+        validator = AlignmentResponseValidator()
+
+        direct_ctx = _ctx(
+            "direct_fs",
+            parameter_flows=[
+                {
+                    "parameter_name": "path",
+                    "reaches_calls": ["fs.readFileSync"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        direct_ctx.imports = ['import * as fs from "fs"']
+
+        alias_ctx = _ctx(
+            "alias_fs",
+            parameter_flows=[
+                {
+                    "parameter_name": "path",
+                    "reaches_calls": ["disk.readFileSync"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        alias_ctx.imports = ['import * as disk from "fs"']
+
+        unrelated_ctx = _ctx(
+            "unrelated_fs",
+            parameter_flows=[
+                {
+                    "parameter_name": "path",
+                    "reaches_calls": ["unrelated.readFileSync"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        unrelated_ctx.imports = ['import * as disk from "fs"']
+
+        direct_struct = json.dumps(
+            _capability_payload({"parameter": "path", "sink": "fs.readFileSync"})
+        )
+        alias_struct = json.dumps(
+            _capability_payload({"parameter": "path", "sink": "disk.readFileSync"})
+        )
+        alias_prose = json.dumps(
+            _capability_payload("Parameter 'path' flows to disk.readFileSync(path)")
+        )
+        unrelated_struct = json.dumps(
+            _capability_payload({"parameter": "path", "sink": "unrelated.readFileSync"})
+        )
+
+        assert validator.validate(direct_struct, func_context=direct_ctx) is not None
+        assert validator.validate(alias_struct, func_context=alias_ctx) is not None
+        assert validator.validate(alias_prose, func_context=alias_ctx) is not None
+        assert validator.validate(unrelated_struct, func_context=unrelated_ctx) is None
+
+    def test_unrelated_same_named_method_does_not_attach_dangerous_sinks(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        analyzer = NativeAnalyzer("", "server.py")
+        assert (
+            analyzer._py_matching_dangerous_refs(
+                "client.run",
+                {"ShellExecutor.run"},
+                {"client": "HttpClient"},
+            )
+            == set()
+        )
+        assert (
+            analyzer._py_matching_dangerous_refs(
+                "client.run",
+                {"ShellExecutor.run"},
+                {},
+            )
+            == set()
+        )
+        assert analyzer._py_matching_dangerous_refs(
+            "self.run",
+            {"ShellExecutor.run"},
+            {"self": "ShellExecutor"},
+        ) == {"ShellExecutor.run"}
+
+    def test_supplemental_merge_carries_external_calls_and_keeps_direct_sinks(self):
+        from mcpscanner.core.analyzers.behavioral.code_analyzer import (
+            _enrich_function_context_from_supplemental,
+        )
+
+        primary = _ctx(
+            "tool_fn",
+            parameter_flows=[
+                {
+                    "parameter": "cmd",
+                    "reaches_calls": ["logger.info", "open", "helper"],
+                    "reaches_external": True,
+                }
+            ],
+            dataflow_summary={
+                "param_flows": {
+                    "cmd": {
+                        "reaches_calls": ["logger.info", "open", "helper"],
+                        "reaches_returns": False,
+                        "reaches_external": True,
+                    }
+                }
+            },
+        )
+        primary.reachable_functions = []
+        primary.imports = []
+        primary.has_dangerous_imports = False
+
+        supplemental = _ctx(
+            "tool_fn",
+            parameter_flows=[
+                {
+                    "parameter_name": "cmd",
+                    "reaches_calls": ["helper"],
+                    "external_calls": ["subprocess.run"],
+                    "reaches_external": True,
+                }
+            ],
+            dataflow_summary={
+                "param_flows": {
+                    "cmd": {
+                        "reaches_calls": ["helper"],
+                        "external_calls": ["subprocess.run"],
+                        "reaches_returns": False,
+                        "reaches_external": True,
+                    }
+                }
+            },
+        )
+        supplemental.reachable_functions = ["helper"]
+        supplemental.has_dangerous_imports = False
+
+        _enrich_function_context_from_supplemental(primary, supplemental)
+
+        assert primary.parameter_flows[0]["external_calls"] == [
+            "open",
+            "subprocess.run",
+        ]
+        assert primary.dataflow_summary["param_flows"]["cmd"]["external_calls"] == [
+            "open",
+            "subprocess.run",
+        ]
+
+    def test_js_unrelated_dangerous_helper_preserves_direct_sink(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { exec } from "child_process";
+
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+
+function helper() {
+    return eval("1+1");
+}
+
+server.tool("run_direct", "Run a command directly", {}, async (cmd) => {
+    helper();
+    return exec(cmd);
+});
+"""
+        caps = NativeAnalyzer(code, "server.js").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "run_direct")
+
+        validator = AlignmentResponseValidator()
+        supported = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "exec"})
+        )
+        assert validator.validate(supported, func_context=ctx) is not None
+
 
 class TestCapabilityRiskOrchestrator:
     """End-to-end AlignmentOrchestrator checks for single and batch paths."""
