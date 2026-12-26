@@ -4735,6 +4735,7 @@ class NativeAnalyzer:
             "subscript_access": subscript_access[:20],
             "param_flows": {p["parameter_name"]: {
                 "reaches_calls": p.get("reaches_calls", []),
+                "external_calls": p.get("external_calls", []),
                 "reaches_returns": p.get("reaches_returns", False),
                 "reaches_external": p.get("reaches_external", False),
             } for p in parameter_flows},
@@ -4846,8 +4847,9 @@ class NativeAnalyzer:
         for pname in param_names:
             self._taint_env[pname] = TaintInfo(status=TaintStatus.TAINTED, sources={pname})
         
-        flows = {name: {"parameter_name": name, "operations": [], "reaches_calls": [], 
-                       "reaches_assignments": [], "reaches_returns": False, "reaches_external": False} 
+        flows = {name: {"parameter_name": name, "operations": [], "reaches_calls": [],
+                       "external_calls": [],
+                       "reaches_assignments": [], "reaches_returns": False, "reaches_external": False}
                 for name in param_names}
         
         external_patterns = {"open", "read", "write", "requests", "urllib", "subprocess", "os.system", "eval", "exec"}
@@ -4873,6 +4875,8 @@ class NativeAnalyzer:
                                 flows[param]["reaches_calls"].append(call_name)
                                 if any(p in call_name for p in external_patterns):
                                     flows[param]["reaches_external"] = True
+                                    if call_name not in flows[param]["external_calls"]:
+                                        flows[param]["external_calls"].append(call_name)
                 # A method called on tracked data is reached by it: p.write_text()
                 if isinstance(child.func, ast.Attribute):
                     receiver_taint = self._py_eval_taint(child.func.value)
@@ -4883,6 +4887,8 @@ class NativeAnalyzer:
                                 # Match the method name only, not the receiver's
                                 if any(p in child.func.attr for p in external_patterns):
                                     flows[param]["reaches_external"] = True
+                                    if call_name not in flows[param]["external_calls"]:
+                                        flows[param]["external_calls"].append(call_name)
             
             elif isinstance(child, ast.Return) and child.value:
                 ret_taint = self._py_eval_taint(child.value)
@@ -4934,37 +4940,55 @@ class NativeAnalyzer:
             return result
         return TaintInfo()
 
-    def _py_detect_security_ops(self, node: ast.AST) -> Dict[str, bool]:
-        """Detect security-relevant operations via dataflow analysis."""
+    def _py_collect_security_ops_and_sinks(
+        self, node: ast.AST
+    ) -> Tuple[Dict[str, bool], Set[str]]:
+        """Detect security-relevant operations and matched sink call names."""
         has_file = False
         has_network = False
         has_subprocess = False
         has_eval = False
-        
+        sink_calls: Set[str] = set()
+
         file_patterns = {"open", "read", "write", "close", "os.remove", "os.unlink", "shutil", "pathlib"}
         network_patterns = {"requests", "urllib", "http", "httpx", "aiohttp", "socket"}
         subprocess_patterns = {"subprocess", "os.system", "os.popen", "os.exec"}
         eval_patterns = {"eval", "exec", "compile", "__import__"}
-        
+
         for child in ast.walk(node):
             if isinstance(child, ast.Call):
                 call_name = self._py_get_node_name(child.func)
-                
+                matched = False
+
                 if any(p in call_name for p in file_patterns):
                     has_file = True
+                    matched = True
                 if any(p in call_name for p in network_patterns):
                     has_network = True
+                    matched = True
                 if any(p in call_name for p in subprocess_patterns):
                     has_subprocess = True
+                    matched = True
                 if call_name in eval_patterns:
                     has_eval = True
-        
-        return {
-            "has_file_operations": has_file,
-            "has_network_operations": has_network,
-            "has_subprocess_calls": has_subprocess,
-            "has_eval_exec": has_eval,
-        }
+                    matched = True
+                if matched and call_name:
+                    sink_calls.add(call_name)
+
+        return (
+            {
+                "has_file_operations": has_file,
+                "has_network_operations": has_network,
+                "has_subprocess_calls": has_subprocess,
+                "has_eval_exec": has_eval,
+            },
+            sink_calls,
+        )
+
+    def _py_detect_security_ops(self, node: ast.AST) -> Dict[str, bool]:
+        """Detect security-relevant operations via dataflow analysis."""
+        ops, _ = self._py_collect_security_ops_and_sinks(node)
+        return ops
 
     def _py_build_function_index(
         self,
@@ -5092,6 +5116,32 @@ class NativeAnalyzer:
                     return qualified, index[qualified]
         return None
 
+    def _py_matching_dangerous_refs(
+        self,
+        call: str,
+        dangerous_refs: Set[str],
+        instance_map: Dict[str, str],
+    ) -> Set[str]:
+        """Return dangerous callee refs matching a handler call site."""
+        matched: Set[str] = set()
+        if call in dangerous_refs:
+            matched.add(call)
+        if "." in call:
+            base, attr = call.rsplit(".", 1)
+            if base in instance_map:
+                qualified = f"{instance_map[base]}.{attr}"
+                if qualified in dangerous_refs:
+                    matched.add(qualified)
+        call_leaf = call.rsplit(".", 1)[-1]
+        for dref in dangerous_refs:
+            if call.endswith("." + dref) or dref.endswith("." + call):
+                matched.add(dref)
+                continue
+            dref_leaf = dref.rsplit(".", 1)[-1]
+            if call_leaf == dref_leaf and call_leaf:
+                matched.add(dref)
+        return matched
+
     def _py_call_ref_matches_dangerous(
         self,
         call: str,
@@ -5099,22 +5149,9 @@ class NativeAnalyzer:
         instance_map: Dict[str, str],
     ) -> bool:
         """Return whether a handler call site reaches a dangerous callee."""
-        if call in dangerous_refs:
-            return True
-        if "." in call:
-            base, attr = call.rsplit(".", 1)
-            if base in instance_map:
-                qualified = f"{instance_map[base]}.{attr}"
-                if qualified in dangerous_refs:
-                    return True
-        for dref in dangerous_refs:
-            if call.endswith("." + dref) or dref.endswith("." + call):
-                return True
-            dref_leaf = dref.rsplit(".", 1)[-1]
-            call_leaf = call.rsplit(".", 1)[-1]
-            if call_leaf == dref_leaf and call_leaf:
-                return True
-        return False
+        return bool(
+            self._py_matching_dangerous_refs(call, dangerous_refs, instance_map)
+        )
 
     def _py_sync_param_flow_summary(self, ctx: FunctionContext) -> None:
         """Keep ``dataflow_summary['param_flows']`` aligned with ``parameter_flows``."""
@@ -5122,6 +5159,7 @@ class NativeAnalyzer:
         summary["param_flows"] = {
             flow["parameter_name"]: {
                 "reaches_calls": flow.get("reaches_calls", []),
+                "external_calls": flow.get("external_calls", []),
                 "reaches_returns": flow.get("reaches_returns", False),
                 "reaches_external": flow.get("reaches_external", False),
             }
@@ -5207,12 +5245,13 @@ class NativeAnalyzer:
             return
 
         dangerous_refs: Set[str] = set()
+        sinks_by_ref: Dict[str, Set[str]] = {}
         reachable_names = list(ctx.reachable_functions or [])
         for resolved_key, target in reachable:
             if resolved_key not in reachable_names:
                 reachable_names.append(resolved_key)
             try:
-                ops = self._py_detect_security_ops(target)
+                ops, sink_calls = self._py_collect_security_ops_and_sinks(target)
             except Exception as e:  # pragma: no cover - defensive
                 self.logger.debug(
                     "Python callee security-op analysis failed for %r: %s",
@@ -5230,6 +5269,8 @@ class NativeAnalyzer:
                 "has_subprocess_calls"
             ]
             ctx.has_eval_exec = ctx.has_eval_exec or ops["has_eval_exec"]
+            if sink_calls:
+                sinks_by_ref.setdefault(resolved_key, set()).update(sink_calls)
             if any(ops.values()):
                 dangerous_refs.add(resolved_key)
 
@@ -5238,23 +5279,35 @@ class NativeAnalyzer:
         while changed:
             changed = False
             for caller, callees in call_edges.items():
-                if caller in dangerous:
-                    continue
                 if any(callee in dangerous for callee in callees):
-                    dangerous.add(caller)
-                    changed = True
+                    if caller not in dangerous:
+                        dangerous.add(caller)
+                        changed = True
+                for callee in callees:
+                    callee_sinks = sinks_by_ref.get(callee)
+                    if callee_sinks:
+                        caller_sinks = sinks_by_ref.setdefault(caller, set())
+                        before = len(caller_sinks)
+                        caller_sinks.update(callee_sinks)
+                        if len(caller_sinks) > before:
+                            changed = True
 
         ctx.reachable_functions = reachable_names
 
         if dangerous:
             for flow in ctx.parameter_flows:
                 reaches = flow.get("reaches_calls") or []
+                ext_calls = flow.setdefault("external_calls", [])
                 for call in reaches:
-                    if self._py_call_ref_matches_dangerous(
+                    matched_refs = self._py_matching_dangerous_refs(
                         str(call), dangerous, instance_map
-                    ):
+                    )
+                    if matched_refs:
                         flow["reaches_external"] = True
-                        break
+                        for ref in matched_refs:
+                            for sink in sorted(sinks_by_ref.get(ref, ())):
+                                if sink not in ext_calls:
+                                    ext_calls.append(sink)
 
         self._py_sync_param_flow_summary(ctx)
 
@@ -5426,6 +5479,7 @@ class NativeAnalyzer:
             "complexity": complexity,
             "param_flows": {p["parameter_name"]: {
                 "reaches_calls": p.get("reaches_calls", []),
+                "external_calls": p.get("external_calls", []),
                 "reaches_returns": p.get("reaches_returns", False),
                 "reaches_external": p.get("reaches_external", False),
             } for p in parameter_flows},
@@ -5870,6 +5924,7 @@ class NativeAnalyzer:
         summary["param_flows"] = {
             flow["parameter_name"]: {
                 "reaches_calls": flow.get("reaches_calls", []),
+                "external_calls": flow.get("external_calls", []),
                 "reaches_returns": flow.get("reaches_returns", False),
                 "reaches_external": flow.get("reaches_external", False),
             }
@@ -6017,12 +6072,13 @@ class NativeAnalyzer:
             return
 
         dangerous_refs: Set[str] = set()
+        sinks_by_ref: Dict[str, Set[str]] = {}
         reachable_names = list(ctx.reachable_functions or [])
         for resolved_key, target in reachable:
             if resolved_key not in reachable_names:
                 reachable_names.append(resolved_key)
             try:
-                ops = self._ts_detect_security_ops(target)
+                ops, sink_calls = self._ts_collect_security_ops_and_sinks(target)
             except Exception as e:  # pragma: no cover - defensive
                 self.logger.debug(
                     "Callee security-op analysis failed for %r: %s",
@@ -6040,6 +6096,8 @@ class NativeAnalyzer:
                 "has_subprocess_calls"
             ]
             ctx.has_eval_exec = ctx.has_eval_exec or ops["has_eval_exec"]
+            if sink_calls:
+                sinks_by_ref.setdefault(resolved_key, set()).update(sink_calls)
             if any(ops.values()):
                 dangerous_refs.add(resolved_key)
 
@@ -6048,32 +6106,44 @@ class NativeAnalyzer:
         while changed:
             changed = False
             for caller, callees in call_edges.items():
-                if caller in dangerous:
-                    continue
                 if any(callee in dangerous for callee in callees):
-                    dangerous.add(caller)
-                    changed = True
+                    if caller not in dangerous:
+                        dangerous.add(caller)
+                        changed = True
+                for callee in callees:
+                    callee_sinks = sinks_by_ref.get(callee)
+                    if callee_sinks:
+                        caller_sinks = sinks_by_ref.setdefault(caller, set())
+                        before = len(caller_sinks)
+                        caller_sinks.update(callee_sinks)
+                        if len(caller_sinks) > before:
+                            changed = True
 
         ctx.reachable_functions = reachable_names
 
         # A tainted parameter that flows into a dangerous callee reaches a
         # security-relevant external operation, even though the sink itself
-        # lives in the callee. Reflect that so downstream analysis sees the
-        # parameter -> sink data flow.
+        # lives in the callee. Reflect that (plus transitive sink names) so
+        # downstream analysis sees the parameter -> sink data flow.
         if dangerous:
             for flow in ctx.parameter_flows:
                 reaches = flow.get("reaches_calls") or []
+                ext_calls = flow.setdefault("external_calls", [])
                 for call in reaches:
                     norm = self._ts_normalize_call_ref(str(call))
-                    if norm in dangerous:
-                        flow["reaches_external"] = True
-                        break
-                    if any(
-                        norm.endswith("." + dref) or dref.endswith("." + norm)
+                    matched_refs = {
+                        dref
                         for dref in dangerous
-                    ):
+                        if norm == dref
+                        or norm.endswith("." + dref)
+                        or dref.endswith("." + norm)
+                    }
+                    if matched_refs:
                         flow["reaches_external"] = True
-                        break
+                        for ref in matched_refs:
+                            for sink in sorted(sinks_by_ref.get(ref, ())):
+                                if sink not in ext_calls:
+                                    ext_calls.append(sink)
 
         self._ts_sync_param_flow_summary(ctx)
 
@@ -6410,6 +6480,7 @@ class NativeAnalyzer:
             self._taint_env[pname] = TaintInfo(status=TaintStatus.TAINTED, sources={pname})
         
         flows = {name: {"parameter_name": name, "operations": [], "reaches_calls": [],
+                       "external_calls": [],
                        "reaches_assignments": [], "reaches_returns": False, "reaches_external": False}
                 for name in param_names}
         
@@ -6442,6 +6513,8 @@ class NativeAnalyzer:
                                 flows[param]["reaches_calls"].append(call_name)
                                 if any(p in call_name for p in external_patterns):
                                     flows[param]["reaches_external"] = True
+                                    if call_name not in flows[param]["external_calls"]:
+                                        flows[param]["external_calls"].append(call_name)
             
             elif n.type == "return_statement":
                 for child in n.children:
@@ -6486,8 +6559,10 @@ class NativeAnalyzer:
         
         return visit(node)
 
-    def _ts_detect_security_ops(self, node: "Node") -> Dict[str, bool]:
-        """Detect security-relevant operations via AST traversal."""
+    def _ts_collect_security_ops_and_sinks(
+        self, node: "Node"
+    ) -> Tuple[Dict[str, bool], Set[str]]:
+        """Detect security-relevant operations and matched sink call names."""
         from .taint.patterns import get_all_sinks_for_language
         
         has_file = False
@@ -6496,6 +6571,7 @@ class NativeAnalyzer:
         has_eval = False
         has_sql = False
         has_deserialization = False
+        sink_calls: Set[str] = set()
         
         # Get comprehensive sink patterns for this language
         sinks = get_all_sinks_for_language(self.language)
@@ -6543,19 +6619,26 @@ class NativeAnalyzer:
                 else:
                     func_text = self._ts_get_node_text(n)
                 
+                matched = False
                 # Check against sink patterns
                 if matches_sink(func_text, command_sinks):
                     has_subprocess = True
+                    matched = True
                 if matches_sink(func_text, sql_sinks):
                     has_sql = True
+                    matched = True
                 if matches_sink(func_text, eval_sinks):
                     has_eval = True
+                    matched = True
                 if matches_sink(func_text, file_sinks):
                     has_file = True
+                    matched = True
                 if matches_sink(func_text, network_sinks):
                     has_network = True
+                    matched = True
                 if matches_sink(func_text, deser_sinks):
                     has_deserialization = True
+                    matched = True
 
                 visible_aliases = self._ts_visible_sink_aliases_at(n)
                 if visible_aliases:
@@ -6566,27 +6649,43 @@ class NativeAnalyzer:
                         alias_cat = visible_aliases.get(leaf)
                         if alias_cat == "command":
                             has_subprocess = True
+                            matched = True
                         elif alias_cat == "eval":
                             has_eval = True
+                            matched = True
                         elif alias_cat == "sql":
                             has_sql = True
+                            matched = True
                         elif alias_cat == "file":
                             has_file = True
+                            matched = True
                         elif alias_cat == "network":
                             has_network = True
+                            matched = True
                         elif alias_cat == "deserialization":
                             has_deserialization = True
+                            matched = True
+                if matched and func_text:
+                    sink_calls.add(func_text.strip())
 
             for child in n.children:
                 visit(child)
         
         visit(node)
         
-        return {
-            "has_file_operations": has_file,
-            "has_network_operations": has_network,
-            "has_subprocess_calls": has_subprocess,
-            "has_eval_exec": has_eval,
-            "has_sql_operations": has_sql,
-            "has_deserialization": has_deserialization,
-        }
+        return (
+            {
+                "has_file_operations": has_file,
+                "has_network_operations": has_network,
+                "has_subprocess_calls": has_subprocess,
+                "has_eval_exec": has_eval,
+                "has_sql_operations": has_sql,
+                "has_deserialization": has_deserialization,
+            },
+            sink_calls,
+        )
+
+    def _ts_detect_security_ops(self, node: "Node") -> Dict[str, bool]:
+        """Detect security-relevant operations via AST traversal."""
+        ops, _ = self._ts_collect_security_ops_and_sinks(node)
+        return ops

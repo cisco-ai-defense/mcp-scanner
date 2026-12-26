@@ -223,6 +223,142 @@ class TestCapabilityRiskEvidenceValidator:
         assert ok is False
         assert reason == "no_deterministic_external_parameter_flow"
 
+    def test_param_name_inside_sink_token_does_not_count_as_evidence(self):
+        ctx = _ctx(
+            "run_param",
+            parameter_flows=[
+                {
+                    "parameter": "run",
+                    "reaches_calls": ["subprocess.run"],
+                    "external_calls": ["subprocess.run"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        validator = AlignmentResponseValidator()
+
+        sink_only = _capability_payload("Function calls subprocess.run with shell=True")
+        explicit = _capability_payload("Parameter 'run' flows to subprocess.run")
+        arg_ref = _capability_payload("subprocess.run(run, shell=True)")
+
+        assert validator.validate(json.dumps(sink_only), func_context=ctx) is None
+        assert validator.validate(json.dumps(explicit), func_context=ctx) is not None
+        assert validator.validate(json.dumps(arg_ref), func_context=ctx) is not None
+
+    def test_prose_rejects_qualified_sink_continuation(self):
+        validator = AlignmentResponseValidator()
+        ctx = _reachable_ctx()
+
+        continued = _capability_payload(
+            "command flows to subprocess.run.capture(command)"
+        )
+        call_expr = _capability_payload(
+            "command flows to subprocess.run(command, shell=True)"
+        )
+        terminal_dot = _capability_payload(
+            "Parameter 'command' flows to subprocess.run."
+        )
+
+        assert validator.validate(json.dumps(continued), func_context=ctx) is None
+        assert validator.validate(json.dumps(call_expr), func_context=ctx) is not None
+        assert (
+            validator.validate(json.dumps(terminal_dot), func_context=ctx) is not None
+        )
+
+    def test_benign_sibling_call_is_rejected_for_structured_evidence(self):
+        validator = AlignmentResponseValidator()
+        explicit_ctx = _ctx(
+            "logs_and_runs",
+            parameter_flows=[
+                {
+                    "parameter": "cmd",
+                    "reaches_calls": ["logger.info", "subprocess.run"],
+                    "external_calls": ["subprocess.run"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        legacy_ctx = _ctx(
+            "logs_and_runs_legacy",
+            parameter_flows=[
+                {
+                    "parameter": "cmd",
+                    "reaches_calls": ["logger.info", "subprocess.run"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+
+        benign = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "logger.info"})
+        )
+        dangerous = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "subprocess.run"})
+        )
+
+        assert validator.validate(benign, func_context=explicit_ctx) is None
+        assert validator.validate(dangerous, func_context=explicit_ctx) is not None
+        assert validator.validate(benign, func_context=legacy_ctx) is None
+        assert validator.validate(dangerous, func_context=legacy_ctx) is not None
+
+    def test_delegated_python_helper_preserves_transitive_sink(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = """
+import os
+import subprocess
+
+def unrelated_helper(x):
+    return os.remove(x)
+
+def helper(command):
+    return subprocess.run(command, shell=True)
+
+@mcp.tool()
+def run(cmd: str) -> str:
+    \"\"\"Run a command via helper.\"\"\"
+    return helper(cmd)
+"""
+        caps = NativeAnalyzer(code, "server.py").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "run")
+
+        validator = AlignmentResponseValidator()
+        supported = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "subprocess.run"})
+        )
+        unrelated = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "os.remove"})
+        )
+
+        assert validator.validate(supported, func_context=ctx) is not None
+        assert validator.validate(unrelated, func_context=ctx) is None
+
+    def test_delegated_js_helper_preserves_transitive_sink(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { exec } from "child_process";
+
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+
+function helper(command) {
+    return exec(command);
+}
+
+server.tool("run_cmd", "Run a command via helper", {}, async (cmd) => {
+    return helper(cmd);
+});
+"""
+        caps = NativeAnalyzer(code, "server.js").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "run_cmd")
+
+        validator = AlignmentResponseValidator()
+        supported = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "exec"})
+        )
+        assert validator.validate(supported, func_context=ctx) is not None
+
     @pytest.mark.parametrize(
         "finding_class",
         ["MALICIOUS_BEHAVIOR", "DOCUMENTATION_MISMATCH", None],

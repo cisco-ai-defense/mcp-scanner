@@ -34,6 +34,7 @@ from ...base import SecurityFinding
 from .....threats.threats import ThreatMapping
 from .....utils.log_format import truncate
 from ....static_analysis.context_extractor import FunctionContext
+from ....static_analysis.taint.patterns import TAINT_PATTERNS
 from .json_utils import parse_json_from_llm
 
 
@@ -108,6 +109,81 @@ def _normalize_call_name(value: str) -> str:
     return name.lower()
 
 
+def _build_known_external_sinks() -> Set[str]:
+    """Build normalized sink names from the repo's taint pattern catalog.
+
+    Used only as a fallback when a flow dict marks ``reaches_external=True``
+    without an explicit per-call ``external_calls`` list.
+    """
+    sinks: Set[str] = set()
+    for category_map in (
+        TAINT_PATTERNS.COMMAND_SINKS,
+        TAINT_PATTERNS.SQL_SINKS,
+        TAINT_PATTERNS.EVAL_SINKS,
+        TAINT_PATTERNS.FILE_SINKS,
+        TAINT_PATTERNS.NETWORK_SINKS,
+        TAINT_PATTERNS.DESERIALIZATION_SINKS,
+    ):
+        for lang_sinks in category_map.values():
+            for sink in lang_sinks:
+                norm = sink.replace("::", ".").replace("->", ".").strip().lower()
+                if norm:
+                    sinks.add(norm)
+    return sinks
+
+
+_KNOWN_EXTERNAL_SINKS = frozenset(_build_known_external_sinks())
+
+
+def _is_known_external_sink(call_name: str) -> bool:
+    """Return True if ``call_name`` matches a known external/dangerous sink.
+
+    Matches exact normalized names or dotted-suffix boundaries so benign
+    calls like ``logger.info`` or ``str.strip`` are not treated as sinks.
+    """
+    norm = call_name.replace("::", ".").replace("->", ".").strip().lower()
+    if not norm:
+        return False
+    if norm in _KNOWN_EXTERNAL_SINKS:
+        return True
+    if "." in norm:
+        return any(
+            norm.endswith("." + sink) for sink in _KNOWN_EXTERNAL_SINKS
+        )
+    return any(
+        sink.rsplit(".", 1)[-1] == norm for sink in _KNOWN_EXTERNAL_SINKS
+    )
+
+
+def _normalize_external_calls(flow: Dict[str, Any]) -> Set[str]:
+    """Extract normalized external sink call names from a single flow dict.
+
+    When ``external_calls`` is explicitly present, trust only that
+    producer-verified list (fail closed if empty). Otherwise fall back to
+    filtering ``reaches_calls`` through :func:`_is_known_external_sink`.
+    """
+    if "external_calls" in flow:
+        raw_external = flow.get("external_calls")
+        if not isinstance(raw_external, (list, tuple, set)):
+            return set()
+        return {
+            norm
+            for c in raw_external
+            if isinstance(c, str) and (norm := _normalize_call_name(c))
+        }
+
+    raw_calls = flow.get("reaches_calls")
+    if not isinstance(raw_calls, (list, tuple, set)):
+        return set()
+    return {
+        norm
+        for c in raw_calls
+        if isinstance(c, str)
+        and (norm := _normalize_call_name(c))
+        and _is_known_external_sink(norm)
+    }
+
+
 def _extract_external_param_flows(
     func_context: FunctionContext,
 ) -> Dict[str, Set[str]]:
@@ -130,14 +206,7 @@ def _extract_external_param_flows(
             param = flow.get("parameter_name") or flow.get("parameter")
             if not isinstance(param, str) or not param.strip():
                 continue
-            raw_calls = flow.get("reaches_calls")
-            if not isinstance(raw_calls, (list, tuple, set)):
-                continue
-            calls = {
-                norm
-                for c in raw_calls
-                if isinstance(c, str) and (norm := _normalize_call_name(c))
-            }
+            calls = _normalize_external_calls(flow)
             if calls:
                 external_flows.setdefault(param.strip(), set()).update(calls)
         return external_flows
@@ -154,30 +223,35 @@ def _extract_external_param_flows(
                     or info.get("reaches_external") is not True
                 ):
                     continue
-                raw_calls = info.get("reaches_calls")
-                if not isinstance(raw_calls, (list, tuple, set)):
-                    continue
-                calls = {
-                    norm
-                    for c in raw_calls
-                    if isinstance(c, str) and (norm := _normalize_call_name(c))
-                }
+                calls = _normalize_external_calls(info)
                 if calls:
                     external_flows.setdefault(param.strip(), set()).update(calls)
 
     return external_flows
 
 
-def _mentions_param(text: str, param_name: str) -> bool:
-    """Return True if ``text`` references ``param_name`` as a whole identifier."""
+def _find_call_spans(text: str, call_name: str) -> List[Tuple[int, int]]:
+    """Return ``(start, end)`` spans where ``call_name`` appears as a complete
+    call token, rejecting qualified-name continuations like
+    ``subprocess.run.capture`` while keeping ``(``, whitespace, and sentence
+    punctuation (including a terminal period)."""
+    pattern = rf"(?<![A-Za-z0-9_.]){re.escape(call_name)}(?![A-Za-z0-9_]|\.[A-Za-z_])"
+    return [m.span() for m in re.finditer(pattern, text, flags=re.IGNORECASE)]
+
+
+def _mentions_param_outside_spans(
+    text: str,
+    param_name: str,
+    excluded_spans: Sequence[Tuple[int, int]],
+) -> bool:
+    """Return True if ``param_name`` appears as a whole identifier outside
+    every ``(start, end)`` span in ``excluded_spans``."""
     pattern = rf"(?<![A-Za-z0-9_]){re.escape(param_name)}(?![A-Za-z0-9_])"
-    return re.search(pattern, text) is not None
-
-
-def _mentions_call(text: str, call_name: str) -> bool:
-    """Return True if ``text`` references ``call_name`` as a call token."""
-    pattern = rf"(?<![A-Za-z0-9_.]){re.escape(call_name)}(?![A-Za-z0-9_])"
-    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+    for match in re.finditer(pattern, text):
+        m_start, m_end = match.span()
+        if not any(s <= m_start and m_end <= e for s, e in excluded_spans):
+            return True
+    return False
 
 
 def validate_capability_risk_evidence(
@@ -239,10 +313,12 @@ def validate_capability_risk_evidence(
         if not external_flows:
             return False, "no_deterministic_external_parameter_flow"
         for param_name, calls in external_flows.items():
-            if _mentions_param(stripped, param_name) and any(
-                _mentions_call(stripped, call) for call in calls
-            ):
-                return True, ""
+            for call in calls:
+                call_spans = _find_call_spans(stripped, call)
+                if call_spans and _mentions_param_outside_spans(
+                    stripped, param_name, call_spans
+                ):
+                    return True, ""
         return False, "evidence_missing_supported_param_to_sink_path"
 
     return False, "missing_or_invalid_dataflow_evidence"
