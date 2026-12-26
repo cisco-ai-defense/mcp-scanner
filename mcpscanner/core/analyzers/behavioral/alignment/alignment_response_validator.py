@@ -27,12 +27,14 @@ The validator:
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ...base import SecurityFinding
 from .....threats.threats import ThreatMapping
 from .....utils.log_format import truncate
 from ....static_analysis.context_extractor import FunctionContext
+from ....static_analysis.taint.patterns import TAINT_PATTERNS
 from .json_utils import parse_json_from_llm
 
 
@@ -99,6 +101,325 @@ def normalize_finding_class(value: Any) -> str:
     return FINDING_CLASS_UNSPECIFIED
 
 
+def _normalize_call_name(value: str) -> str:
+    """Normalize a call/sink name by stripping whitespace and call arguments."""
+    name = value.strip()
+    if "(" in name:
+        name = name.split("(", 1)[0].strip()
+    return name.lower()
+
+
+def _build_known_external_sinks() -> Set[str]:
+    """Build normalized sink names from the repo's taint pattern catalog.
+
+    Used only as a fallback when a flow dict marks ``reaches_external=True``
+    without an explicit per-call ``external_calls`` list.
+    """
+    sinks: Set[str] = set()
+    for category_map in (
+        TAINT_PATTERNS.COMMAND_SINKS,
+        TAINT_PATTERNS.SQL_SINKS,
+        TAINT_PATTERNS.EVAL_SINKS,
+        TAINT_PATTERNS.FILE_SINKS,
+        TAINT_PATTERNS.NETWORK_SINKS,
+        TAINT_PATTERNS.DESERIALIZATION_SINKS,
+    ):
+        for lang_sinks in category_map.values():
+            for sink in lang_sinks:
+                norm = sink.replace("::", ".").replace("->", ".").strip().lower()
+                if norm:
+                    sinks.add(norm)
+    return sinks
+
+
+_KNOWN_EXTERNAL_SINKS = frozenset(_build_known_external_sinks())
+
+
+def _extract_local_bindings(func_context: FunctionContext) -> Set[str]:
+    """Return lowercased parameter and local-variable names bound in the handler."""
+    bound: Set[str] = set()
+
+    params = getattr(func_context, "parameters", None)
+    if isinstance(params, (list, tuple, set)):
+        for param in params:
+            if isinstance(param, str) and param.strip():
+                bound.add(param.strip().lower())
+            elif isinstance(param, dict):
+                name = param.get("name")
+                if isinstance(name, str) and name.strip():
+                    bound.add(name.strip().lower())
+
+    assignments = getattr(func_context, "assignments", None)
+    if isinstance(assignments, (list, tuple, set)):
+        for assign in assignments:
+            if isinstance(assign, dict):
+                name = (
+                    assign.get("variable")
+                    or assign.get("target")
+                    or assign.get("name")
+                )
+                if isinstance(name, str) and name.strip():
+                    bound.add(name.strip().lower())
+
+    return bound
+
+
+def _extract_namespace_aliases(func_context: FunctionContext) -> Dict[str, str]:
+    """Extract unshadowed module namespace aliases from ``func_context.imports``.
+
+    Supports JS/TS (``import * as disk from "fs"``,
+    ``const disk = require("fs")``) and Python (``import subprocess as sp``).
+    Aliases rebound by a handler parameter or local assignment are skipped.
+    """
+    aliases: Dict[str, str] = {}
+    imports = getattr(func_context, "imports", None)
+    if not isinstance(imports, (list, tuple, set)):
+        return aliases
+
+    shadowed = _extract_local_bindings(func_context)
+
+    js_ns = re.compile(
+        r"""import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']"""
+    )
+    js_req = re.compile(
+        r"""(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']([^"']+)["']\s*\)"""
+    )
+    py_alias = re.compile(
+        r"""^\s*import\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)\b"""
+    )
+
+    for entry in imports:
+        if not isinstance(entry, str):
+            continue
+        m = js_ns.search(entry)
+        if m:
+            alias = m.group(1).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(2).removeprefix("node:").lower()
+            continue
+        m = js_req.search(entry)
+        if m:
+            alias = m.group(1).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(2).removeprefix("node:").lower()
+            continue
+        m = py_alias.search(entry)
+        if m:
+            alias = m.group(2).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(1).lower()
+    return aliases
+
+
+def _is_known_external_sink(
+    call_name: str,
+    aliases: Optional[Dict[str, str]] = None,
+) -> bool:
+    """Return True if ``call_name`` matches a known external/dangerous sink.
+
+    Matches exact normalized names or dotted-suffix boundaries (resolving
+    namespace import aliases when provided) so benign calls like
+    ``logger.info`` or ``unrelated.readFileSync`` are not treated as sinks.
+    """
+    norm = call_name.replace("::", ".").replace("->", ".").strip().lower()
+    if not norm:
+        return False
+
+    candidates = [norm]
+    if aliases and "." in norm:
+        root, rest = norm.split(".", 1)
+        if root in aliases:
+            candidates.append(f"{aliases[root]}.{rest}")
+
+    for candidate in candidates:
+        if candidate in _KNOWN_EXTERNAL_SINKS:
+            return True
+        if "." in candidate:
+            if any(
+                candidate.endswith("." + sink) for sink in _KNOWN_EXTERNAL_SINKS
+            ):
+                return True
+        elif any(
+            sink.rsplit(".", 1)[-1] == candidate for sink in _KNOWN_EXTERNAL_SINKS
+        ):
+            return True
+    return False
+
+
+def _normalize_external_calls(
+    flow: Dict[str, Any],
+    aliases: Optional[Dict[str, str]] = None,
+) -> Set[str]:
+    """Extract normalized external sink call names from a single flow dict.
+
+    When ``external_calls`` is explicitly present, trust only that
+    producer-verified list (fail closed if empty). Otherwise fall back to
+    filtering ``reaches_calls`` through :func:`_is_known_external_sink`
+    (preserving the actual call spelling for evidence matching).
+    """
+    if "external_calls" in flow:
+        raw_external = flow.get("external_calls")
+        if not isinstance(raw_external, (list, tuple, set)):
+            return set()
+        return {
+            norm
+            for c in raw_external
+            if isinstance(c, str) and (norm := _normalize_call_name(c))
+        }
+
+    raw_calls = flow.get("reaches_calls")
+    if not isinstance(raw_calls, (list, tuple, set)):
+        return set()
+    return {
+        norm
+        for c in raw_calls
+        if isinstance(c, str)
+        and (norm := _normalize_call_name(c))
+        and _is_known_external_sink(norm, aliases=aliases)
+    }
+
+
+def _extract_external_param_flows(
+    func_context: FunctionContext,
+) -> Dict[str, Set[str]]:
+    """Return ``{param_name: {normalized_sink_call, ...}}`` for deterministic
+    MCP parameter flows that reach an external/dangerous sink.
+
+    Reads ``func_context.parameter_flows`` (supporting both ``parameter``
+    from Python ``ContextExtractor`` and ``parameter_name`` from
+    ``NativeAnalyzer``) and falls back to
+    ``func_context.dataflow_summary["param_flows"]`` when ``parameter_flows``
+    is absent or empty.
+    """
+    external_flows: Dict[str, Set[str]] = {}
+    aliases = _extract_namespace_aliases(func_context)
+
+    raw_flows = getattr(func_context, "parameter_flows", None)
+    if isinstance(raw_flows, list) and raw_flows:
+        for flow in raw_flows:
+            if not isinstance(flow, dict) or flow.get("reaches_external") is not True:
+                continue
+            param = flow.get("parameter_name") or flow.get("parameter")
+            if not isinstance(param, str) or not param.strip():
+                continue
+            calls = _normalize_external_calls(flow, aliases=aliases)
+            if calls:
+                external_flows.setdefault(param.strip(), set()).update(calls)
+        return external_flows
+
+    summary = getattr(func_context, "dataflow_summary", None)
+    if isinstance(summary, dict):
+        param_flows = summary.get("param_flows")
+        if isinstance(param_flows, dict):
+            for param, info in param_flows.items():
+                if (
+                    not isinstance(param, str)
+                    or not param.strip()
+                    or not isinstance(info, dict)
+                    or info.get("reaches_external") is not True
+                ):
+                    continue
+                calls = _normalize_external_calls(info, aliases=aliases)
+                if calls:
+                    external_flows.setdefault(param.strip(), set()).update(calls)
+
+    return external_flows
+
+
+def _find_call_spans(text: str, call_name: str) -> List[Tuple[int, int]]:
+    """Return ``(start, end)`` spans where ``call_name`` appears as a complete
+    call token, rejecting qualified-name continuations like
+    ``subprocess.run.capture`` while keeping ``(``, whitespace, and sentence
+    punctuation (including a terminal period)."""
+    pattern = rf"(?<![A-Za-z0-9_.]){re.escape(call_name)}(?![A-Za-z0-9_]|\.[A-Za-z_])"
+    return [m.span() for m in re.finditer(pattern, text, flags=re.IGNORECASE)]
+
+
+def _mentions_param_outside_spans(
+    text: str,
+    param_name: str,
+    excluded_spans: Sequence[Tuple[int, int]],
+) -> bool:
+    """Return True if ``param_name`` appears as a whole identifier outside
+    every ``(start, end)`` span in ``excluded_spans``."""
+    pattern = rf"(?<![A-Za-z0-9_]){re.escape(param_name)}(?![A-Za-z0-9_])"
+    for match in re.finditer(pattern, text):
+        m_start, m_end = match.span()
+        if not any(s <= m_start and m_end <= e for s, e in excluded_spans):
+            return True
+    return False
+
+
+def validate_capability_risk_evidence(
+    analysis: Any,
+    func_context: Optional[FunctionContext] = None,
+) -> Tuple[bool, str]:
+    """Validate that a ``CAPABILITY_RISK`` mismatch is backed by evidence.
+
+    Non-``CAPABILITY_RISK`` results and clean results (``mismatch_detected``
+    is falsy) always pass this check. For ``CAPABILITY_RISK`` mismatches:
+
+    - ``dataflow_evidence`` must be either a non-empty string or a dict with
+      non-empty string ``parameter`` and ``sink`` fields.
+    - When ``func_context`` is provided, the evidence must tie a specific MCP
+      parameter to a sink call recorded in that same parameter's deterministic
+      external flow (``reaches_external=True`` and non-empty
+      ``reaches_calls``). Prose mentioning a sink without parameter
+      reachability is rejected.
+
+    Returns:
+        ``(is_valid, reason)`` where ``reason`` is empty when valid.
+    """
+    if not isinstance(analysis, dict) or not analysis.get("mismatch_detected"):
+        return True, ""
+
+    if normalize_finding_class(analysis.get("finding_class")) != FINDING_CLASS_CAPABILITY:
+        return True, ""
+
+    evidence = analysis.get("dataflow_evidence")
+    if isinstance(evidence, dict):
+        param = evidence.get("parameter")
+        sink = evidence.get("sink")
+        if not isinstance(param, str) or not param.strip():
+            return False, "missing_structured_parameter"
+        if not isinstance(sink, str) or not sink.strip():
+            return False, "missing_structured_sink"
+        norm_param = param.strip()
+        norm_sink = _normalize_call_name(sink)
+        if not norm_sink:
+            return False, "missing_structured_sink"
+        if func_context is None:
+            return True, ""
+        external_flows = _extract_external_param_flows(func_context)
+        if not external_flows:
+            return False, "no_deterministic_external_parameter_flow"
+        if norm_param not in external_flows:
+            return False, "parameter_not_externally_reachable"
+        if norm_sink not in external_flows[norm_param]:
+            return False, "sink_not_in_parameter_flow"
+        return True, ""
+
+    if isinstance(evidence, str):
+        stripped = evidence.strip()
+        if not stripped:
+            return False, "empty_dataflow_evidence"
+        if func_context is None:
+            return True, ""
+        external_flows = _extract_external_param_flows(func_context)
+        if not external_flows:
+            return False, "no_deterministic_external_parameter_flow"
+        for param_name, calls in external_flows.items():
+            for call in calls:
+                call_spans = _find_call_spans(stripped, call)
+                if call_spans and _mentions_param_outside_spans(
+                    stripped, param_name, call_spans
+                ):
+                    return True, ""
+        return False, "evidence_missing_supported_param_to_sink_path"
+
+    return False, "missing_or_invalid_dataflow_evidence"
+
+
 class AlignmentResponseValidator:
     """Validates alignment verification responses from LLM.
 
@@ -138,11 +459,17 @@ class AlignmentResponseValidator:
         )
         return {k: v for k, v in item.items() if k != _UNANALYSED_KEY}
 
-    def validate(self, response: str) -> Optional[Dict[str, Any]]:
+    def validate(
+        self,
+        response: str,
+        func_context: Optional[FunctionContext] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Parse and validate alignment check response.
 
         Args:
             response: JSON response from LLM
+            func_context: Optional function context used to verify
+                ``CAPABILITY_RISK`` claims against deterministic parameter flows
 
         Returns:
             Parsed alignment check result or None if invalid
@@ -183,6 +510,20 @@ class AlignmentResponseValidator:
                     "validator missing_required_fields response_length=%d keys=%s",
                     response_length,
                     keys,
+                )
+                return None
+
+            evidence_ok, evidence_reason = validate_capability_risk_evidence(
+                data, func_context
+            )
+            if not evidence_ok:
+                self.logger.warning(
+                    "validator single capability_risk_unsupported_evidence "
+                    "reason=%s function=%s",
+                    evidence_reason,
+                    getattr(func_context, "name", "<unknown>")
+                    if func_context is not None
+                    else "<none>",
                 )
                 return None
 
@@ -303,12 +644,19 @@ class AlignmentResponseValidator:
 
         return finding
 
-    def validate_batch(self, response: str, expected_count: int) -> Optional[List[Dict[str, Any]]]:
+    def validate_batch(
+        self,
+        response: str,
+        expected_count: int,
+        func_contexts: Optional[Sequence[FunctionContext]] = None,
+    ) -> Optional[List[Dict[str, Any]]]:
         """Parse and validate batched alignment check response.
 
         Args:
             response: JSON array response from LLM
             expected_count: Expected number of function results
+            func_contexts: Optional per-slot function contexts used to verify
+                ``CAPABILITY_RISK`` claims against deterministic parameter flows
 
         Returns:
             List of parsed alignment check results or None if invalid
@@ -362,7 +710,9 @@ class AlignmentResponseValidator:
             )
             return None
 
-        return self._validate_items(data, expected_count, response_length)
+        return self._validate_items(
+            data, expected_count, response_length, func_contexts=func_contexts
+        )
 
     @staticmethod
     def _coerce_batch_list(data: Any) -> Optional[List[Any]]:
@@ -415,6 +765,7 @@ class AlignmentResponseValidator:
         data: List[Any],
         expected_count: int,
         response_length: int,
+        func_contexts: Optional[Sequence[FunctionContext]] = None,
     ) -> List[Dict[str, Any]]:
         """Coerce ``data`` into a list of well-shaped per-function result dicts.
 
@@ -472,6 +823,28 @@ class AlignmentResponseValidator:
                         "fields=%s -- routing to errored",
                         idx,
                         ",".join(missing),
+                    )
+                    invalid_items += 1
+                    results.append(_unanalysed_sentinel())
+                    continue
+
+                slot_ctx = (
+                    func_contexts[idx]
+                    if func_contexts is not None and idx < len(func_contexts)
+                    else None
+                )
+                evidence_ok, evidence_reason = validate_capability_risk_evidence(
+                    item, slot_ctx
+                )
+                if not evidence_ok:
+                    self.logger.warning(
+                        "validator batch capability_risk_unsupported_evidence "
+                        "idx=%d reason=%s function=%s -- routing to errored",
+                        idx,
+                        evidence_reason,
+                        getattr(slot_ctx, "name", "<unknown>")
+                        if slot_ctx is not None
+                        else "<none>",
                     )
                     invalid_items += 1
                     results.append(_unanalysed_sentinel())

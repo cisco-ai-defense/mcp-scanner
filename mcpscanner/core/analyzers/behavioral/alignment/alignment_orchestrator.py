@@ -27,6 +27,7 @@ This is the entry point for all alignment verification operations.
 """
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -44,7 +45,11 @@ from .....utils.log_format import sanitize_log_value, truncate
 from ....static_analysis.context_extractor import FunctionContext
 from .alignment_prompt_builder import AlignmentPromptBuilder
 from .alignment_llm_client import AlignmentLLMClient
-from .alignment_response_validator import AlignmentResponseValidator, is_unanalysed
+from .alignment_response_validator import (
+    AlignmentResponseValidator,
+    is_unanalysed,
+    validate_capability_risk_evidence,
+)
 from .threat_vulnerability_classifier import ThreatVulnerabilityClassifier
 
 
@@ -167,6 +172,22 @@ class AlignmentOrchestrator:
                     self.errored_function_names.add(name)
                 return None
 
+            evidence_ok, evidence_reason = validate_capability_risk_evidence(
+                result, func_context
+            )
+            if not evidence_ok:
+                self.logger.warning(
+                    "alignment capability_risk_unsupported_evidence "
+                    "function=%s reason=%s -- routing to errored",
+                    func_context.name,
+                    evidence_reason,
+                )
+                self.stats["skipped_invalid_response"] += 1
+                name = getattr(func_context, "name", None)
+                if name:
+                    self.errored_function_names.add(name)
+                return None
+
             # Step 4: Return analysis if mismatch detected
             if result.get("mismatch_detected"):
                 check_ms = int((time.perf_counter() - check_start) * 1000)
@@ -187,6 +208,9 @@ class AlignmentOrchestrator:
                     )
                     try:
                         mapped_severity = self._get_mapped_severity(threat_name)
+                        raw_evidence = result.get("dataflow_evidence", "")
+                        if isinstance(raw_evidence, dict):
+                            raw_evidence = json.dumps(raw_evidence, sort_keys=True)
                         classification = (
                             await self.threat_vuln_classifier.classify_finding(
                                 threat_name=threat_name or "UNKNOWN",
@@ -197,7 +221,7 @@ class AlignmentOrchestrator:
                                 security_implications=result.get(
                                     "security_implications", ""
                                 ),
-                                dataflow_evidence=result.get("dataflow_evidence", ""),
+                                dataflow_evidence=raw_evidence,
                             )
                         )
                         if classification:
@@ -376,6 +400,23 @@ class AlignmentOrchestrator:
                             self.errored_function_names.add(name)
                         continue
 
+                    evidence_ok, evidence_reason = validate_capability_risk_evidence(
+                        result, func_context
+                    )
+                    if not evidence_ok:
+                        self.logger.warning(
+                            "alignment batch capability_risk_unsupported_evidence "
+                            "function=%s reason=%s -- routing to errored",
+                            getattr(func_context, "name", "<unknown>"),
+                            evidence_reason,
+                        )
+                        self.stats["skipped_invalid_response"] += 1
+                        batch_unanalysed += 1
+                        name = getattr(func_context, "name", None)
+                        if name:
+                            self.errored_function_names.add(name)
+                        continue
+
                     if result and result.get("mismatch_detected"):
                         self.stats["mismatches_detected"] += 1
                         batch_mismatches += 1
@@ -385,6 +426,11 @@ class AlignmentOrchestrator:
                         if threat_name != "GENERAL DESCRIPTION-CODE MISMATCH":
                             try:
                                 mapped_severity = self._get_mapped_severity(threat_name)
+                                raw_evidence = result.get("dataflow_evidence", "")
+                                if isinstance(raw_evidence, dict):
+                                    raw_evidence = json.dumps(
+                                        raw_evidence, sort_keys=True
+                                    )
                                 classification = await self.threat_vuln_classifier.classify_finding(
                                     threat_name=threat_name or "UNKNOWN",
                                     severity=mapped_severity,
@@ -392,7 +438,7 @@ class AlignmentOrchestrator:
                                     description_claims=result.get("description_claims", ""),
                                     actual_behavior=result.get("actual_behavior", ""),
                                     security_implications=result.get("security_implications", ""),
-                                    dataflow_evidence=result.get("dataflow_evidence", ""),
+                                    dataflow_evidence=raw_evidence,
                                 )
                                 if classification:
                                     result["threat_vulnerability_classification"] = classification["classification"]
