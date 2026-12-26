@@ -135,16 +135,48 @@ def _build_known_external_sinks() -> Set[str]:
 _KNOWN_EXTERNAL_SINKS = frozenset(_build_known_external_sinks())
 
 
+def _extract_local_bindings(func_context: FunctionContext) -> Set[str]:
+    """Return lowercased parameter and local-variable names bound in the handler."""
+    bound: Set[str] = set()
+
+    params = getattr(func_context, "parameters", None)
+    if isinstance(params, (list, tuple, set)):
+        for param in params:
+            if isinstance(param, str) and param.strip():
+                bound.add(param.strip().lower())
+            elif isinstance(param, dict):
+                name = param.get("name")
+                if isinstance(name, str) and name.strip():
+                    bound.add(name.strip().lower())
+
+    assignments = getattr(func_context, "assignments", None)
+    if isinstance(assignments, (list, tuple, set)):
+        for assign in assignments:
+            if isinstance(assign, dict):
+                name = (
+                    assign.get("variable")
+                    or assign.get("target")
+                    or assign.get("name")
+                )
+                if isinstance(name, str) and name.strip():
+                    bound.add(name.strip().lower())
+
+    return bound
+
+
 def _extract_namespace_aliases(func_context: FunctionContext) -> Dict[str, str]:
-    """Extract module namespace aliases from ``func_context.imports``.
+    """Extract unshadowed module namespace aliases from ``func_context.imports``.
 
     Supports JS/TS (``import * as disk from "fs"``,
     ``const disk = require("fs")``) and Python (``import subprocess as sp``).
+    Aliases rebound by a handler parameter or local assignment are skipped.
     """
     aliases: Dict[str, str] = {}
     imports = getattr(func_context, "imports", None)
     if not isinstance(imports, (list, tuple, set)):
         return aliases
+
+    shadowed = _extract_local_bindings(func_context)
 
     js_ns = re.compile(
         r"""import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']"""
@@ -161,15 +193,21 @@ def _extract_namespace_aliases(func_context: FunctionContext) -> Dict[str, str]:
             continue
         m = js_ns.search(entry)
         if m:
-            aliases[m.group(1).lower()] = m.group(2).removeprefix("node:").lower()
+            alias = m.group(1).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(2).removeprefix("node:").lower()
             continue
         m = js_req.search(entry)
         if m:
-            aliases[m.group(1).lower()] = m.group(2).removeprefix("node:").lower()
+            alias = m.group(1).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(2).removeprefix("node:").lower()
             continue
         m = py_alias.search(entry)
         if m:
-            aliases[m.group(2).lower()] = m.group(1).lower()
+            alias = m.group(2).lower()
+            if alias not in shadowed:
+                aliases[alias] = m.group(1).lower()
     return aliases
 
 

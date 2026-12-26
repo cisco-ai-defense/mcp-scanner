@@ -4853,6 +4853,9 @@ class NativeAnalyzer:
                 for name in param_names}
         
         external_patterns = {"open", "read", "write", "requests", "urllib", "subprocess", "os.system", "eval", "exec"}
+        from ..analyzers.behavioral.alignment.alignment_response_validator import (
+            _is_known_external_sink,
+        )
         
         for child in ast.walk(node):
             if isinstance(child, ast.Assign):
@@ -4875,8 +4878,11 @@ class NativeAnalyzer:
                                 flows[param]["reaches_calls"].append(call_name)
                                 if any(p in call_name for p in external_patterns):
                                     flows[param]["reaches_external"] = True
-                                    if call_name not in flows[param]["external_calls"]:
-                                        flows[param]["external_calls"].append(call_name)
+                                if (
+                                    _is_known_external_sink(call_name)
+                                    and call_name not in flows[param]["external_calls"]
+                                ):
+                                    flows[param]["external_calls"].append(call_name)
                 # A method called on tracked data is reached by it: p.write_text()
                 if isinstance(child.func, ast.Attribute):
                     receiver_taint = self._py_eval_taint(child.func.value)
@@ -4887,8 +4893,11 @@ class NativeAnalyzer:
                                 # Match the method name only, not the receiver's
                                 if any(p in child.func.attr for p in external_patterns):
                                     flows[param]["reaches_external"] = True
-                                    if call_name not in flows[param]["external_calls"]:
-                                        flows[param]["external_calls"].append(call_name)
+                                if (
+                                    _is_known_external_sink(call_name)
+                                    and call_name not in flows[param]["external_calls"]
+                                ):
+                                    flows[param]["external_calls"].append(call_name)
             
             elif isinstance(child, ast.Return) and child.value:
                 ret_taint = self._py_eval_taint(child.value)
@@ -5298,23 +5307,145 @@ class NativeAnalyzer:
             from ..analyzers.behavioral.alignment.alignment_response_validator import (
                 _extract_namespace_aliases,
                 _is_known_external_sink,
+                _normalize_external_calls,
             )
 
             ns_aliases = _extract_namespace_aliases(ctx)
-            for flow in ctx.parameter_flows:
-                reaches = flow.get("reaches_calls") or []
-                delegated_sinks: List[str] = []
-                for call in reaches:
-                    matched_refs = self._py_matching_dangerous_refs(
-                        str(call), dangerous, instance_map
-                    )
-                    if matched_refs:
-                        flow["reaches_external"] = True
+
+            def _py_param_names(fn: ast.AST) -> List[str]:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    return []
+                names = [a.arg for a in fn.args.posonlyargs] + [
+                    a.arg for a in fn.args.args
+                ]
+                if names and names[0] in ("self", "cls"):
+                    names = names[1:]
+                return names
+
+            def _py_arg_flow_edges(
+                fn: ast.AST, fn_params: List[str]
+            ) -> List[Tuple[str, Set[str], str]]:
+                """Return ``(caller_param, matched_callee_refs, callee_param)``."""
+                edges: List[Tuple[str, Set[str], str]] = []
+                saved_env = getattr(self, "_taint_env", {})
+                try:
+                    self._taint_env = {
+                        p: TaintInfo(status=TaintStatus.TAINTED, sources={p})
+                        for p in fn_params
+                    }
+                    # One lightweight pass to propagate local assignments.
+                    for child in ast.walk(fn):
+                        if isinstance(child, ast.Assign):
+                            rhs = self._py_eval_taint(child.value)
+                            for tgt in child.targets:
+                                if isinstance(tgt, ast.Name):
+                                    self._taint_env[tgt.id] = rhs
+                    for child in ast.walk(fn):
+                        if not isinstance(child, ast.Call):
+                            continue
+                        call_name = self._py_get_node_name(child.func)
+                        matched_refs = self._py_matching_dangerous_refs(
+                            call_name, dangerous, instance_map
+                        )
+                        if not matched_refs:
+                            continue
                         for ref in matched_refs:
-                            for sink in sorted(sinks_by_ref.get(ref, ())):
-                                if sink not in delegated_sinks:
-                                    delegated_sinks.append(sink)
+                            callee_params = params_by_ref.get(ref, [])
+                            for idx, arg in enumerate(child.args):
+                                if idx >= len(callee_params):
+                                    break
+                                taint = self._py_eval_taint(arg)
+                                if taint.is_tainted():
+                                    for src in taint.sources:
+                                        if src in fn_params:
+                                            edges.append(
+                                                (src, {ref}, callee_params[idx])
+                                            )
+                            for kw in child.keywords:
+                                if kw.arg and kw.arg in callee_params:
+                                    taint = self._py_eval_taint(kw.value)
+                                    if taint.is_tainted():
+                                        for src in taint.sources:
+                                            if src in fn_params:
+                                                edges.append((src, {ref}, kw.arg))
+                finally:
+                    self._taint_env = saved_env
+                return edges
+
+            # Collect parameter-specific direct sinks for each reachable callee.
+            params_by_ref: Dict[str, List[str]] = {}
+            param_sinks_by_ref: Dict[str, Dict[str, Set[str]]] = {}
+            for resolved_key, target in reachable:
+                cparams = _py_param_names(target)
+                params_by_ref[resolved_key] = cparams
+                psinks: Dict[str, Set[str]] = {}
+                if cparams:
+                    try:
+                        cflows = self._py_analyze_dataflow_full(target, cparams)
+                    except Exception:
+                        cflows = []
+                    callee_verified_sinks = {
+                        s.strip().lower() for s in sinks_by_ref.get(resolved_key, ())
+                    }
+                    for cflow in cflows:
+                        cp = cflow.get("parameter_name")
+                        if not cp:
+                            continue
+                        direct = _normalize_external_calls(cflow, aliases=ns_aliases)
+                        for rc in cflow.get("reaches_calls") or []:
+                            if (
+                                isinstance(rc, str)
+                                and rc.strip().lower() in callee_verified_sinks
+                            ):
+                                direct.add(rc.strip())
+                        if direct:
+                            psinks[cp] = direct
+                param_sinks_by_ref[resolved_key] = psinks
+
+            # Propagate sinks transitively along argument -> callee_param edges.
+            callee_edges: Dict[str, List[Tuple[str, Set[str], str]]] = {}
+            for resolved_key, target in reachable:
+                cparams = params_by_ref.get(resolved_key, [])
+                if cparams:
+                    callee_edges[resolved_key] = _py_arg_flow_edges(target, cparams)
+
+            changed = True
+            while changed:
+                changed = False
+                for caller_key, edges in callee_edges.items():
+                    caller_map = param_sinks_by_ref.setdefault(caller_key, {})
+                    for src_param, refs, dst_param in edges:
+                        for ref in refs:
+                            dst_sinks = param_sinks_by_ref.get(ref, {}).get(
+                                dst_param
+                            )
+                            if dst_sinks:
+                                target_set = caller_map.setdefault(src_param, set())
+                                before = len(target_set)
+                                target_set.update(dst_sinks)
+                                if len(target_set) > before:
+                                    changed = True
+
+            # Map handler arguments into callee parameters for this handler.
+            handler_params = _py_param_names(handler_node)
+            delegated_by_param: Dict[str, List[str]] = {}
+            for src_param, refs, dst_param in _py_arg_flow_edges(
+                handler_node, handler_params
+            ):
+                for ref in refs:
+                    for sink in sorted(
+                        param_sinks_by_ref.get(ref, {}).get(dst_param, ())
+                    ):
+                        bucket = delegated_by_param.setdefault(src_param, [])
+                        if sink not in bucket:
+                            bucket.append(sink)
+
+            for flow in ctx.parameter_flows:
+                pname = flow.get("parameter_name") or flow.get("parameter")
+                reaches = flow.get("reaches_calls") or []
+                delegated_sinks = delegated_by_param.get(str(pname), [])
                 if delegated_sinks:
+                    flow["reaches_external"] = True
                     if "external_calls" in flow and isinstance(
                         flow["external_calls"], list
                     ):
@@ -6151,28 +6282,173 @@ class NativeAnalyzer:
             from ..analyzers.behavioral.alignment.alignment_response_validator import (
                 _extract_namespace_aliases,
                 _is_known_external_sink,
+                _normalize_external_calls,
             )
 
             ns_aliases = _extract_namespace_aliases(ctx)
-            for flow in ctx.parameter_flows:
-                reaches = flow.get("reaches_calls") or []
-                delegated_sinks: List[str] = []
-                for call in reaches:
-                    norm = self._ts_normalize_call_ref(str(call))
-                    matched_refs = {
-                        dref
-                        for dref in dangerous
-                        if norm == dref
-                        or norm.endswith("." + dref)
-                        or dref.endswith("." + norm)
+
+            def _ts_param_names(fn: "Node") -> List[str]:
+                try:
+                    return [
+                        str(p["name"])
+                        for p in self._ts_extract_parameters(fn)
+                        if isinstance(p, dict) and p.get("name")
+                    ]
+                except Exception:
+                    return []
+
+            def _ts_arg_flow_edges(
+                fn: "Node", fn_params: List[str]
+            ) -> List[Tuple[str, Set[str], str]]:
+                edges: List[Tuple[str, Set[str], str]] = []
+                saved_env = getattr(self, "_taint_env", {})
+                try:
+                    self._taint_env = {
+                        p: TaintInfo(status=TaintStatus.TAINTED, sources={p})
+                        for p in fn_params
                     }
-                    if matched_refs:
-                        flow["reaches_external"] = True
-                        for ref in matched_refs:
-                            for sink in sorted(sinks_by_ref.get(ref, ())):
-                                if sink not in delegated_sinks:
-                                    delegated_sinks.append(sink)
+
+                    def walk(n: "Node") -> None:
+                        if n.type in (
+                            "assignment_expression",
+                            "variable_declarator",
+                            "short_var_declaration",
+                        ):
+                            tgt = n.child_by_field_name("left") or n.child_by_field_name(
+                                "name"
+                            )
+                            val = n.child_by_field_name(
+                                "right"
+                            ) or n.child_by_field_name("value")
+                            if tgt and val:
+                                tname = self._ts_get_node_text(tgt)
+                                if tname:
+                                    self._taint_env[tname] = self._ts_eval_taint(
+                                        val, fn_params
+                                    )
+                        elif n.type in (
+                            "call_expression",
+                            "new_expression",
+                            "method_invocation",
+                        ):
+                            func = n.child_by_field_name(
+                                "function"
+                            ) or n.child_by_field_name("name")
+                            args = n.child_by_field_name("arguments")
+                            if func and args:
+                                norm = self._ts_normalize_call_ref(
+                                    self._ts_get_node_text(func)
+                                )
+                                matched_refs = {
+                                    dref
+                                    for dref in dangerous
+                                    if norm == dref
+                                    or norm.endswith("." + dref)
+                                    or dref.endswith("." + norm)
+                                }
+                                if matched_refs:
+                                    arg_nodes = [
+                                        c
+                                        for c in args.children
+                                        if c.type not in ("(", ")", ",")
+                                    ]
+                                    for ref in matched_refs:
+                                        callee_params = params_by_ref.get(ref, [])
+                                        for idx, anode in enumerate(arg_nodes):
+                                            if idx >= len(callee_params):
+                                                break
+                                            taint = self._ts_eval_taint(
+                                                anode, fn_params
+                                            )
+                                            if taint.is_tainted():
+                                                for src in taint.sources:
+                                                    if src in fn_params:
+                                                        edges.append(
+                                                            (
+                                                                src,
+                                                                {ref},
+                                                                callee_params[idx],
+                                                            )
+                                                        )
+                        for child in n.children:
+                            walk(child)
+
+                    walk(fn)
+                finally:
+                    self._taint_env = saved_env
+                return edges
+
+            params_by_ref: Dict[str, List[str]] = {}
+            param_sinks_by_ref: Dict[str, Dict[str, Set[str]]] = {}
+            for resolved_key, target in reachable:
+                cparams = _ts_param_names(target)
+                params_by_ref[resolved_key] = cparams
+                psinks: Dict[str, Set[str]] = {}
+                if cparams:
+                    try:
+                        cflows = self._ts_analyze_dataflow_full(target, cparams)
+                    except Exception:
+                        cflows = []
+                    callee_verified_sinks = {
+                        s.strip().lower() for s in sinks_by_ref.get(resolved_key, ())
+                    }
+                    for cflow in cflows:
+                        cp = cflow.get("parameter_name")
+                        if not cp:
+                            continue
+                        direct = _normalize_external_calls(cflow, aliases=ns_aliases)
+                        for rc in cflow.get("reaches_calls") or []:
+                            if (
+                                isinstance(rc, str)
+                                and rc.strip().lower() in callee_verified_sinks
+                            ):
+                                direct.add(rc.strip())
+                        if direct:
+                            psinks[cp] = direct
+                param_sinks_by_ref[resolved_key] = psinks
+
+            callee_edges: Dict[str, List[Tuple[str, Set[str], str]]] = {}
+            for resolved_key, target in reachable:
+                cparams = params_by_ref.get(resolved_key, [])
+                if cparams:
+                    callee_edges[resolved_key] = _ts_arg_flow_edges(target, cparams)
+
+            changed = True
+            while changed:
+                changed = False
+                for caller_key, edges in callee_edges.items():
+                    caller_map = param_sinks_by_ref.setdefault(caller_key, {})
+                    for src_param, refs, dst_param in edges:
+                        for ref in refs:
+                            dst_sinks = param_sinks_by_ref.get(ref, {}).get(
+                                dst_param
+                            )
+                            if dst_sinks:
+                                target_set = caller_map.setdefault(src_param, set())
+                                before = len(target_set)
+                                target_set.update(dst_sinks)
+                                if len(target_set) > before:
+                                    changed = True
+
+            handler_params = _ts_param_names(handler_node)
+            delegated_by_param: Dict[str, List[str]] = {}
+            for src_param, refs, dst_param in _ts_arg_flow_edges(
+                handler_node, handler_params
+            ):
+                for ref in refs:
+                    for sink in sorted(
+                        param_sinks_by_ref.get(ref, {}).get(dst_param, ())
+                    ):
+                        bucket = delegated_by_param.setdefault(src_param, [])
+                        if sink not in bucket:
+                            bucket.append(sink)
+
+            for flow in ctx.parameter_flows:
+                pname = flow.get("parameter_name") or flow.get("parameter")
+                reaches = flow.get("reaches_calls") or []
+                delegated_sinks = delegated_by_param.get(str(pname), [])
                 if delegated_sinks:
+                    flow["reaches_external"] = True
                     if "external_calls" in flow and isinstance(
                         flow["external_calls"], list
                     ):
@@ -6529,6 +6805,9 @@ class NativeAnalyzer:
                 for name in param_names}
         
         external_patterns = {"open", "read", "write", "fetch", "exec", "spawn", "system", "eval"}
+        from ..analyzers.behavioral.alignment.alignment_response_validator import (
+            _is_known_external_sink,
+        )
         
         def visit(n: "Node"):
             if n.type in ("assignment_expression", "variable_declarator", "short_var_declaration"):
@@ -6557,8 +6836,11 @@ class NativeAnalyzer:
                                 flows[param]["reaches_calls"].append(call_name)
                                 if any(p in call_name for p in external_patterns):
                                     flows[param]["reaches_external"] = True
-                                    if call_name not in flows[param]["external_calls"]:
-                                        flows[param]["external_calls"].append(call_name)
+                                if (
+                                    _is_known_external_sink(call_name)
+                                    and call_name not in flows[param]["external_calls"]
+                                ):
+                                    flows[param]["external_calls"].append(call_name)
             
             elif n.type == "return_statement":
                 for child in n.children:

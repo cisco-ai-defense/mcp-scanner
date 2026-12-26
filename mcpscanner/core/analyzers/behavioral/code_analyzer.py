@@ -125,7 +125,12 @@ def _enrich_function_context_from_supplemental(
             continue
         if sflow.get("reaches_external"):
             flow["reaches_external"] = True
-        sup_ext = list(sflow.get("external_calls") or [])
+        sup_ext = [
+            str(c)
+            for c in (sflow.get("external_calls") or [])
+            if isinstance(c, str)
+            and _is_known_external_sink(c, aliases=pri_aliases)
+        ]
         if sup_ext:
             if "external_calls" in flow and isinstance(
                 flow["external_calls"], list
@@ -152,7 +157,12 @@ def _enrich_function_context_from_supplemental(
             pval = dict(pri_pf.get(pname) or {})
             if sval.get("reaches_external"):
                 pval["reaches_external"] = True
-            sup_ext = list(sval.get("external_calls") or [])
+            sup_ext = [
+                str(c)
+                for c in (sval.get("external_calls") or [])
+                if isinstance(c, str)
+                and _is_known_external_sink(c, aliases=pri_aliases)
+            ]
             if sup_ext:
                 if "external_calls" in pval and isinstance(
                     pval["external_calls"], list

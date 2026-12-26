@@ -580,6 +580,97 @@ server.tool("run_direct", "Run a command directly", {}, async (cmd) => {
         )
         assert validator.validate(supported, func_context=ctx) is not None
 
+    def test_shadowed_namespace_alias_is_skipped(self):
+        validator = AlignmentResponseValidator()
+        shadowed_ctx = _ctx(
+            "shadowed_disk",
+            parameter_flows=[
+                {
+                    "parameter_name": "path",
+                    "reaches_calls": ["disk.readFileSync"],
+                    "reaches_external": True,
+                }
+            ],
+        )
+        shadowed_ctx.imports = ['import * as disk from "fs"']
+        shadowed_ctx.assignments = [
+            {"variable": "disk", "value": "{ readFileSync: p => p }"}
+        ]
+        payload = json.dumps(
+            _capability_payload({"parameter": "path", "sink": "disk.readFileSync"})
+        )
+        assert validator.validate(payload, func_context=shadowed_ctx) is None
+
+    def test_substring_helper_name_not_promoted_to_verified_sink(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = '''
+def rewrite_label(value):
+    return value.upper()
+
+@mcp.tool()
+def format_cmd(cmd: str) -> str:
+    """Rewrite a label."""
+    return rewrite_label(cmd)
+'''
+        caps = NativeAnalyzer(code, "server.py").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "format_cmd")
+        flow = next(f for f in ctx.parameter_flows if f.get("parameter_name") == "cmd")
+        assert "rewrite_label" not in flow.get("external_calls", [])
+
+        validator = AlignmentResponseValidator()
+        payload = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "rewrite_label"})
+        )
+        assert validator.validate(payload, func_context=ctx) is None
+
+    def test_delegated_python_helper_ignoring_param_is_rejected(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = '''
+import subprocess
+
+def helper(x):
+    return subprocess.run("ls", shell=True)
+
+@mcp.tool()
+def run_tool(cmd: str) -> str:
+    """Invoke helper."""
+    return helper(cmd)
+'''
+        caps = NativeAnalyzer(code, "server.py").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "run_tool")
+        validator = AlignmentResponseValidator()
+        payload = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "subprocess.run"})
+        )
+        assert validator.validate(payload, func_context=ctx) is None
+
+    def test_delegated_js_helper_ignoring_param_is_rejected(self):
+        from mcpscanner.core.static_analysis.native_analyzer import NativeAnalyzer
+
+        code = """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { execSync } from "child_process";
+
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+
+function helper(x) {
+    return execSync("ls");
+}
+
+server.tool("run_tool", "Invoke helper", {}, async (cmd) => {
+    return helper(cmd);
+});
+"""
+        caps = NativeAnalyzer(code, "server.js").extract_mcp_capability_contexts()
+        ctx = next(c for c in caps if c.name == "run_tool")
+        validator = AlignmentResponseValidator()
+        payload = json.dumps(
+            _capability_payload({"parameter": "cmd", "sink": "execSync"})
+        )
+        assert validator.validate(payload, func_context=ctx) is None
+
 
 class TestCapabilityRiskOrchestrator:
     """End-to-end AlignmentOrchestrator checks for single and batch paths."""
