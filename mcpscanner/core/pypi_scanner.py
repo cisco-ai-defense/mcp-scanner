@@ -662,18 +662,24 @@ def analysis_scan_status(analyzer: Any, findings: Sequence[Any]) -> str:
       sources never parsed would surface zero findings and be misread as
       clean.
 
-    Either tally, combined with zero findings, means we never actually
-    analysed the package and therefore must not report ``is_safe=True``.
+    Either tally, combined with no reportable findings, means part of the
+    package was never analysed and therefore must not report
+    ``is_safe=True``. Benign ``SAFE`` placeholders (one per cleanly aligned
+    Python tool) are not reportable findings: they are dropped before
+    serialisation, so a package with one aligned tool and one file that
+    failed to parse would otherwise serialise to zero findings and read
+    as safe.
 
     Rules:
 
-    * If we surfaced any findings, the scan is ``completed`` regardless of
-      partial errors — the findings stand on their own and ``is_safe`` is
-      already ``False``.
-    * If we surfaced no findings *and* either tally is non-zero, the result
-      is unreliable → ``error``. The caller maps this to ``is_safe=None``.
-    * Otherwise (no findings, no errors — nothing to analyse or everything
-      aligned cleanly) the scan is ``completed``.
+    * If we surfaced any reportable (non-``SAFE``) findings, the scan is
+      ``completed`` regardless of partial errors — the findings stand on
+      their own and ``is_safe`` is already ``False``.
+    * If we surfaced no reportable findings *and* either tally is
+      non-zero, the result is unreliable → ``error``. The caller maps
+      this to ``is_safe=None``.
+    * Otherwise (no reportable findings, no errors — nothing to analyse
+      or everything aligned cleanly) the scan is ``completed``.
 
     The analyzer is duck-typed: any object exposing
     ``alignment_orchestrator.get_statistics()`` and/or an
@@ -682,7 +688,9 @@ def analysis_scan_status(analyzer: Any, findings: Sequence[Any]) -> str:
     bookkeeping glitch can't crash a scan, but a glitch there still lets
     the ``analysis_errors`` tally (read separately) drive the decision.
     """
-    if findings:
+    if any(
+        (getattr(f, "severity", None) or "").upper() != "SAFE" for f in findings
+    ):
         return "completed"
     error_tally = 0
     stats_ok = False

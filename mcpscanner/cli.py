@@ -2793,8 +2793,12 @@ async def main():
                     if (getattr(f, "severity", "") or "").upper() == "UNKNOWN"
                 }
             )
-            if analysis_scan_status(analyzer, conclusive_findings) == "error":
-                # Nothing conclusive was analysed at all.
+            if not conclusive_findings and (
+                analysis_scan_status(analyzer, conclusive_findings) == "error"
+            ):
+                # Nothing conclusive was analysed at all. A SAFE-only
+                # result with analysis failures is handled below, after
+                # the completed tools have been reported.
                 print(
                     "Scan Error: behavioral scan could not be completed "
                     "reliably: analysis failed and no conclusive finding remains "

@@ -1492,6 +1492,64 @@ def test_analysis_scan_status_findings_present_ignores_analyzer_errors():
     assert analysis_scan_status(analyzer, ["finding"]) == "completed"
 
 
+def test_analysis_scan_status_safe_placeholders_do_not_mask_errors():
+    """SAFE placeholders are dropped before serialisation, so a scan with
+    one aligned tool and one unanalysed file must not read as completed:
+    it would serialise to zero findings and ``is_safe=True``."""
+    from types import SimpleNamespace
+
+    from mcpscanner.core.pypi_scanner import analysis_scan_status
+
+    safe = SimpleNamespace(severity="SAFE")
+    analyzer = SimpleNamespace(
+        alignment_orchestrator=SimpleNamespace(
+            get_statistics=lambda: {"skipped_error": 0}
+        ),
+        analysis_errors=1,
+    )
+    assert analysis_scan_status(analyzer, [safe]) == "error"
+
+    skipped = SimpleNamespace(
+        alignment_orchestrator=SimpleNamespace(
+            get_statistics=lambda: {"skipped_error": 1}
+        ),
+        analysis_errors=0,
+    )
+    assert analysis_scan_status(skipped, [safe]) == "error"
+
+
+def test_analysis_scan_status_safe_placeholders_without_errors_completed():
+    """A genuinely clean scan whose tools all aligned stays completed."""
+    from types import SimpleNamespace
+
+    from mcpscanner.core.pypi_scanner import analysis_scan_status
+
+    analyzer = SimpleNamespace(
+        alignment_orchestrator=SimpleNamespace(
+            get_statistics=lambda: {"skipped_error": 0}
+        ),
+        analysis_errors=0,
+    )
+    assert (
+        analysis_scan_status(analyzer, [SimpleNamespace(severity="SAFE")])
+        == "completed"
+    )
+
+
+def test_analysis_scan_status_reportable_finding_beside_safe_completed():
+    """A real finding next to SAFE placeholders still stands on its own."""
+    from types import SimpleNamespace
+
+    from mcpscanner.core.pypi_scanner import analysis_scan_status
+
+    analyzer = SimpleNamespace(analysis_errors=3)
+    findings = [
+        SimpleNamespace(severity="SAFE"),
+        SimpleNamespace(severity="HIGH"),
+    ]
+    assert analysis_scan_status(analyzer, findings) == "completed"
+
+
 def test_js_analyzer_extract_failure_marks_scan_error(tmp_path, monkeypatch):
     """If JS context extraction blows up for every file, the analyzer must
     record the failure in ``analysis_errors`` so the package is reported as
