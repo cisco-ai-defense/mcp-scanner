@@ -737,3 +737,40 @@ def echo(text: str) -> str:
             assert "echo" in names
         finally:
             os.unlink(temp_path)
+
+
+class TestOversizedFileIsPartialScan:
+    """A source file skipped for size was never analysed; the scan must
+    read as partial (analysis_errors), not clean."""
+
+    def test_python_prefilter_oversized_file_counts_as_error(
+        self, tmp_path, monkeypatch
+    ):
+        from mcpscanner.config.constants import MCPScannerConstants
+
+        monkeypatch.setattr(MCPScannerConstants, "MAX_FILE_SIZE_BYTES", 10)
+        big = tmp_path / "server.py"
+        big.write_text("# padding\n" * 20 + "from mcp.server.fastmcp import FastMCP\n")
+
+        analyzer = BehavioralCodeAnalyzer(Config(llm_provider_api_key="<redacted>"))
+        accepted = analyzer._prefilter_capability_files([str(big)])
+
+        assert accepted == []
+        assert analyzer.analysis_errors == 1
+
+    @pytest.mark.asyncio
+    async def test_js_oversized_file_counts_as_error(self, tmp_path, monkeypatch):
+        from mcpscanner.config.constants import MCPScannerConstants
+        from mcpscanner.core.analyzers.behavioral.js_code_analyzer import (
+            JSBehavioralCodeAnalyzer,
+        )
+
+        monkeypatch.setattr(MCPScannerConstants, "MAX_FILE_SIZE_BYTES", 10)
+        big = tmp_path / "server.js"
+        big.write_text("// padding\n" * 20)
+
+        analyzer = JSBehavioralCodeAnalyzer(Config(llm_provider_api_key="<redacted>"))
+        findings = await analyzer.analyze(str(big), context={})
+
+        assert findings == []
+        assert analyzer.analysis_errors == 1

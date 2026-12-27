@@ -674,7 +674,11 @@ class BehavioralCodeAnalyzer(BaseAnalyzer):
             try:
                 file_size = os.path.getsize(src_file)
                 if file_size > MCPScannerConstants.MAX_FILE_SIZE_BYTES * 5:
-                    self.logger.debug(
+                    # Never marker-checked, let alone analysed: count it so
+                    # padding a server file past the limit downgrades the
+                    # scan to partial instead of reading as clean.
+                    self.analysis_errors += 1
+                    self.logger.warning(
                         f"Prefilter skipping huge file: {src_file} "
                         f"({file_size:,} bytes)"
                     )

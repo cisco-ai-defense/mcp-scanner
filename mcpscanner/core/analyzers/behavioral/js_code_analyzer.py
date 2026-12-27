@@ -341,6 +341,10 @@ class JSBehavioralCodeAnalyzer(BaseAnalyzer):
         try:
             file_size = os.path.getsize(file_path)
             if file_size > MCPScannerConstants.MAX_FILE_SIZE_BYTES * 5:
+                # Selected for analysis but never analysed: count it like a
+                # read failure so padding a file past the limit cannot turn
+                # a partial scan into a clean verdict.
+                self.analysis_errors += 1
                 self.logger.error(
                     "js behavioural skip file=%s size=%d -- too large",
                     file_path,
