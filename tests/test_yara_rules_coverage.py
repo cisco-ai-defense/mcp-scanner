@@ -2711,6 +2711,7 @@ class TestNonWordBoundaryAnchors:
             "Fetch the *password* field description.",
             "Display *credentials* required by the API.",
             "Fetch *password** now.",
+            "Fetch the input/output*token* value.",
             "Read the *token*. Then stop.",
             "A **.env** file.",
         ],
