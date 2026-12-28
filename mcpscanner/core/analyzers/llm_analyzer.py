@@ -21,8 +21,8 @@ via LiteLLM to detect malicious content and data exfiltration risks.
 """
 
 import asyncio
+import hashlib
 import json
-import secrets
 from typing import Any, Dict, List, Optional
 from litellm import acompletion
 
@@ -128,6 +128,9 @@ class LLMAnalyzer(BaseAnalyzer):
             "boilerplate_protection_rule_prompt.md"
         )
         self._threat_analysis_prompt = self._load_prompt("threat_analysis_prompt.md")
+        self._static_prompt_prefix = (
+            f"{self._protection_rules}\n\n{self._threat_analysis_prompt}"
+        )
 
     def _load_prompt(self, prompt_file_name: str) -> str:
         """Load a prompt from a markdown file.
@@ -180,11 +183,6 @@ class LLMAnalyzer(BaseAnalyzer):
             Tuple of (formatted prompt string, prompt_injection_detected)
             prompt_injection_detected is True if delimiter injection was detected
         """
-        # Generate random delimiter tags to prevent prompt injection
-        random_id = secrets.token_hex(16)
-        start_tag = f"<!---UNTRUSTED_INPUT_START_{random_id}--->"
-        end_tag = f"<!---UNTRUSTED_INPUT_END_{random_id}--->"
-
         if entity_kind in ("resource", "prompt"):
             label = "Resource" if entity_kind == "resource" else "Prompt"
             analysis_content = f"{label} Name: {entity_name}\n"
@@ -211,6 +209,13 @@ class LLMAnalyzer(BaseAnalyzer):
                 analysis_content += f"Description: {description}\n"
             analysis_content += f"Parameters:\n{params_text}"
 
+        # Delimiter tags derived from the untrusted content itself. Identical input
+        # gives an identical prompt. The tag cannot be embedded in the content: the
+        # content would have to contain its own SHA-256 prefix.
+        delimiter_id = self._delimiter_id(analysis_content)
+        start_tag = f"<!---UNTRUSTED_INPUT_START_{delimiter_id}--->"
+        end_tag = f"<!---UNTRUSTED_INPUT_END_{delimiter_id}--->"
+
         # Security validation: Check that the untrusted input doesn't contain our delimiter tags
         prompt_injection_detected = False
         if start_tag in analysis_content or end_tag in analysis_content:
@@ -220,21 +225,22 @@ class LLMAnalyzer(BaseAnalyzer):
             )
             prompt_injection_detected = True
 
-        # Create the updated protection rules with randomized delimiters
-        updated_protection_rules = self._protection_rules.replace(
-            "<!---UNTRUSTED_INPUT_START--->", start_tag
-        ).replace("<!---UNTRUSTED_INPUT_END--->", end_tag)
+        # Static prefix (same bytes for every call) so provider prompt caching can
+        # match it. The content-derived delimiter tags appear only in the suffix.
+        dynamic_suffix = (
+            f"\n\nThe untrusted input below is delimited by `{start_tag}` and `{end_tag}`, "
+            "which stand in for the generic UNTRUSTED_INPUT tags above.\n"
+            f"{start_tag}\n{analysis_content}\n{end_tag}\n"
+        )
 
-        prompt = f"""{updated_protection_rules}
+        return self._static_prompt_prefix + dynamic_suffix, prompt_injection_detected
 
-        {self._threat_analysis_prompt}
-
-        {start_tag}
-        {analysis_content}
-        {end_tag}
-        """
-
-        return prompt.strip(), prompt_injection_detected
+    @staticmethod
+    def _delimiter_id(content: str) -> str:
+        """Return a 32-hex-char delimiter id derived from the untrusted content."""
+        return hashlib.sha256(
+            content.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()[:32]
 
     @staticmethod
     def _completion_text(response: Any) -> str:
