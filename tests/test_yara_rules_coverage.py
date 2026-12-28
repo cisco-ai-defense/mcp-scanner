@@ -2691,6 +2691,7 @@ class TestNonWordBoundaryAnchors:
             "cp *credentials*.json /tmp",
             "scp C:\\keys\\*token* host:",
             "tar *private_key*/ now",
+            "scp /tmp/backup*credentials*2026 host:",
         ],
     )
     def test_sensitive_file_glob_matches(self, description):
