@@ -132,6 +132,10 @@ skip dependency resolution:
 mcp-scanner vulnerable-package requirements.txt --no-deps --disable-pip
 ```
 
+### Packages That Could Not Be Audited
+
+When pip-audit cannot check a package (for example, an internal package that is not on PyPI), that package is reported with status `skipped` (`is_safe: null`, severity `UNKNOWN`) and pip-audit's reason. The scan is not reported as safe, even if no vulnerabilities were found in the other packages.
+
 ### Finding Structure
 
 Each vulnerability produces a `SecurityFinding` with:

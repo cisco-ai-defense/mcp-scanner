@@ -135,6 +135,21 @@ SAMPLE_MULTI_PKG_JSON = json.dumps(
 )
 
 
+SAMPLE_SKIPPED_JSON = json.dumps(
+    {
+        "dependencies": [
+            {"name": "requests", "version": "2.31.0", "vulns": []},
+            {
+                "name": "internal-pkg",
+                "skip_reason": "Dependency not found on PyPI and could not be "
+                "audited: internal-pkg (1.0.0)",
+            },
+        ],
+        "fixes": [],
+    }
+)
+
+
 def _make_completed_process(stdout="", stderr="", returncode=0):
     return subprocess.CompletedProcess(
         args=["pip-audit"], returncode=returncode, stdout=stdout, stderr=stderr
@@ -805,6 +820,20 @@ class TestParseResults:
         assert analyzer.last_scan_summary["vulnerable_packages"] == 2
         assert analyzer.last_scan_summary["total_vulnerabilities"] == 3
         assert analyzer.last_scan_summary["clean_packages"] == 1
+
+    def test_skipped_dependency_is_not_counted_as_clean(self, analyzer):
+        data = json.loads(SAMPLE_SKIPPED_JSON)
+        assert analyzer._parse_results(data, source="req.txt") == []
+        assert analyzer.last_scan_summary["total_packages"] == 2
+        assert analyzer.last_scan_summary["vulnerable_packages"] == 0
+        assert analyzer.last_scan_summary["clean_packages"] == 1
+        assert analyzer.last_scan_summary["not_audited"] == [
+            {
+                "name": "internal-pkg",
+                "reason": "Dependency not found on PyPI and could not be "
+                "audited: internal-pkg (1.0.0)",
+            }
+        ]
 
     def test_empty_dependencies(self, analyzer):
         data = {"dependencies": [], "fixes": []}

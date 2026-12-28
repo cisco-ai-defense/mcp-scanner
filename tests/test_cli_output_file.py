@@ -17,6 +17,7 @@
 """``--output`` must write the scan results for every scan mode."""
 
 import json
+import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -167,6 +168,64 @@ async def test_vulnerable_package_keeps_output_flag(tmp_path, argv_template):
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["is_safe"] for r in saved] == [True]
     assert saved[0]["package_name"] == str(reqs)
+
+
+CLEAN_DEP = {"name": "six", "version": "1.17.0", "vulns": []}
+VULNERABLE_DEP = {
+    "name": "flask",
+    "version": "0.5",
+    "vulns": [{"id": "PYSEC-2019-179", "fix_versions": ["1.0"], "aliases": []}],
+}
+SKIPPED_DEP = {"name": "internal-pkg", "skip_reason": "not found on PyPI"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dependencies, expected",
+    [
+        ([CLEAN_DEP], [("{reqs}", "completed", True)]),
+        ([SKIPPED_DEP], [("internal-pkg", "skipped", None)]),
+        ([CLEAN_DEP, SKIPPED_DEP], [("internal-pkg", "skipped", None)]),
+        (
+            [VULNERABLE_DEP, SKIPPED_DEP],
+            [("flask==0.5", "completed", False), ("internal-pkg", "skipped", None)],
+        ),
+    ],
+    ids=["clean", "skipped", "clean-and-skipped", "vulnerable-and-skipped"],
+)
+async def test_vulnerable_package_reports_unaudited_packages(
+    tmp_path, dependencies, expected
+):
+    """A package pip-audit skipped must not make the scan read as safe."""
+    out = tmp_path / "results.json"
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("six==1.17.0\n", encoding="utf-8")
+    completed = subprocess.CompletedProcess(
+        args=["pip-audit"],
+        returncode=0,
+        stdout=json.dumps({"dependencies": dependencies, "fixes": []}),
+        stderr="",
+    )
+
+    with (
+        patch(
+            "mcpscanner.core.analyzers.vulnerable_package_analyzer."
+            "VulnerablePackageAnalyzer._find_pip_audit",
+            return_value=["pip-audit"],
+        ),
+        patch("subprocess.run", return_value=completed),
+    ):
+        await _run(["vulnerable-package", str(reqs), "-o", str(out)])
+
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert [(r["package_name"], r["status"], r["is_safe"]) for r in saved] == [
+        (name.format(reqs=reqs), status, is_safe) for name, status, is_safe in expected
+    ]
+    for row in saved:
+        if row["status"] == "skipped":
+            finding = row["findings"]["vulnerable_package_analyzer"]
+            assert finding["severity"] == "UNKNOWN"
+            assert "not found on PyPI" in finding["threat_summary"]
 
 
 @pytest.mark.asyncio
