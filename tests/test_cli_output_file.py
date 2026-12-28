@@ -179,6 +179,24 @@ VULNERABLE_DEP = {
 SKIPPED_DEP = {"name": "internal-pkg", "skip_reason": "not found on PyPI"}
 
 
+async def _run_with_pip_audit_result(dependencies, argv):
+    completed = subprocess.CompletedProcess(
+        args=["pip-audit"],
+        returncode=0,
+        stdout=json.dumps({"dependencies": dependencies, "fixes": []}),
+        stderr="",
+    )
+    with (
+        patch(
+            "mcpscanner.core.analyzers.vulnerable_package_analyzer."
+            "VulnerablePackageAnalyzer._find_pip_audit",
+            return_value=["pip-audit"],
+        ),
+        patch("subprocess.run", return_value=completed),
+    ):
+        await _run(argv)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "dependencies, expected",
@@ -200,22 +218,10 @@ async def test_vulnerable_package_reports_unaudited_packages(
     out = tmp_path / "results.json"
     reqs = tmp_path / "requirements.txt"
     reqs.write_text("six==1.17.0\n", encoding="utf-8")
-    completed = subprocess.CompletedProcess(
-        args=["pip-audit"],
-        returncode=0,
-        stdout=json.dumps({"dependencies": dependencies, "fixes": []}),
-        stderr="",
-    )
 
-    with (
-        patch(
-            "mcpscanner.core.analyzers.vulnerable_package_analyzer."
-            "VulnerablePackageAnalyzer._find_pip_audit",
-            return_value=["pip-audit"],
-        ),
-        patch("subprocess.run", return_value=completed),
-    ):
-        await _run(["vulnerable-package", str(reqs), "-o", str(out)])
+    await _run_with_pip_audit_result(
+        dependencies, ["vulnerable-package", str(reqs), "-o", str(out)]
+    )
 
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [(r["package_name"], r["status"], r["is_safe"]) for r in saved] == [
@@ -226,6 +232,21 @@ async def test_vulnerable_package_reports_unaudited_packages(
             finding = row["findings"]["vulnerable_package_analyzer"]
             assert finding["severity"] == "UNKNOWN"
             assert "not found on PyPI" in finding["threat_summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report_args", [[], ["--format", "by_tool"]])
+async def test_vulnerable_package_prints_skip_reason(tmp_path, capsys, report_args):
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("six==1.17.0\n", encoding="utf-8")
+
+    await _run_with_pip_audit_result(
+        [CLEAN_DEP, SKIPPED_DEP], ["vulnerable-package", str(reqs), *report_args]
+    )
+
+    printed = capsys.readouterr().out
+    assert "internal-pkg" in printed
+    assert "   Not audited: not found on PyPI" in printed
 
 
 @pytest.mark.asyncio

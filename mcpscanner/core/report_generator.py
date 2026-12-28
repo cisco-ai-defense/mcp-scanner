@@ -407,6 +407,15 @@ class ReportGenerator:
         """Format as raw JSON."""
         return json.dumps(self.data, indent=2)
 
+    @staticmethod
+    def _skip_reasons(result: Dict[str, Any]) -> List[str]:
+        """Why analyzers skipped this item, indented for the text reports."""
+        return [
+            f"   {data['threat_summary']}"
+            for data in result.get("findings", {}).values()
+            if data.get("status") == "skipped" and data.get("threat_summary")
+        ]
+
     def _format_summary(self, results: List[Dict[str, Any]]) -> str:
         """Format as summary view."""
         output = ["=== MCP Scanner Results Summary ===\n"]
@@ -487,6 +496,7 @@ class ReportGenerator:
             output.append("\n=== Incomplete Items ===")
             for i, result in enumerate(incomplete_results, 1):
                 output.append(_render_item(i, result))
+                output.extend(self._skip_reasons(result))
 
         # Also enumerate safe items so the summary reflects ALL tools detected
         # during the scan, not only the ones flagged as malicious. Callers that
@@ -700,6 +710,7 @@ class ReportGenerator:
 
             if is_safe is None:
                 output.append("   Scan incomplete; safety is unknown")
+                output.extend(self._skip_reasons(result))
             elif total_findings > 0:
                 output.append(f"   Total findings: {total_findings}")
                 for analyzer, data in findings.items():
