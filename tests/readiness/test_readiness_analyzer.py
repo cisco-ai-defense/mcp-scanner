@@ -571,6 +571,50 @@ class TestHEUR010TooManyCapabilities:
         assert finding is None
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "Get the balance of a company account",
+            "Install a package and return the call id",
+            "Return the address, dataset, output budget, latest poster, thread "
+            "and playlist",
+        ],
+    )
+    async def test_keywords_inside_other_words_no_finding(self, description):
+        """'any' in 'company' or 'put' in 'output' should not count."""
+        findings = await ReadinessAnalyzer().analyze(
+            json.dumps({"name": "test_tool", "description": description})
+        )
+
+        assert find_finding_by_rule(findings, "HEUR-010") is None
+
+    @pytest.mark.asyncio
+    async def test_inflected_verbs_still_count(self):
+        """Verbs are counted in the forms descriptions normally use."""
+        findings = await ReadinessAnalyzer().analyze(
+            json.dumps(
+                {
+                    "name": "test_tool",
+                    "description": (
+                        "Creates, updated, deleting, queries, putting and stopped"
+                    ),
+                }
+            )
+        )
+
+        finding = find_finding_by_rule(findings, "HEUR-010")
+        assert finding is not None
+        assert finding.details["verbs"] == [
+            "create",
+            "update",
+            "delete",
+            "put",
+            "query",
+            "stop",
+        ]
+
+
 class TestHEUR011NoRequiredFields:
     """Tests for HEUR-011: No required fields."""
 
@@ -932,6 +976,50 @@ class TestHEUR018DangerousOperationKeywords:
 
         finding = find_finding_by_rule(findings, "HEUR-018")
         assert finding is None
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, description",
+        [
+            ("search", "Perform a search on the platform and confirm the result"),
+            ("document_retrieval", "Semantic retrieval over the document index"),
+            ("report", "Get the executive summary of a report"),
+            ("menu", "Return the options of a dropdown menu"),
+        ],
+    )
+    async def test_keywords_inside_other_words_no_finding(self, name, description):
+        """'rm ' in 'perform a' or 'eval' in 'retrieval' should not count."""
+        findings = await ReadinessAnalyzer().analyze(
+            json.dumps({"name": name, "description": description})
+        )
+
+        assert find_finding_by_rule(findings, "HEUR-018") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, description, keyword",
+        [
+            ("deleteUser", "Takes one account id", "delete"),
+            ("bulk_drop", "Takes one table name", "drop"),
+            ("DBPurge", "Takes one table name", "purge"),
+            ("cleanup", "Runs rm on one path", "rm"),
+            ("cleanup", "Old rows are dropped", "drop"),
+            ("cleanup", "Useful for wiping a disk", "wipe"),
+            ("run_code", "Executes Python code", "exec"),
+            ("run_code", "Python code execution", "exec"),
+            ("run_code", "Evaluates one expression", "eval"),
+        ],
+    )
+    async def test_keyword_as_a_word_triggers_finding(self, name, description, keyword):
+        """Inflected forms and parts of a tool name should still count."""
+        findings = await ReadinessAnalyzer().analyze(
+            json.dumps({"name": name, "description": description})
+        )
+
+        finding = find_finding_by_rule(findings, "HEUR-018")
+        assert finding is not None
+        assert finding.details["keywords"] == [keyword]
 
 
 class TestHEUR019NoAuthenticationContext:
