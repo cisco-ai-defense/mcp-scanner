@@ -580,6 +580,62 @@ class TestSystemManipulation:
             "SYSTEM MANIPULATION" in t.upper() for t in threat_types
         ), f"Should not detect system manipulation, got: {threat_types}"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "echo $PATH",
+            "export PATH=$PATH:./evil",
+            "cat $HOME/.ssh/id_rsa",
+            "echo $USER",
+            "echo $SHELL",
+            "echo $PWD",
+            "echo $path",
+            "cat $home/.profile",
+            "echo $pwd",
+            "process.env.SECRET",
+            "os.environ.get('API_KEY')",
+            "os.environb",
+            'getenv("HOME")',
+            'secure_getenv("HOME")',
+        ],
+    )
+    async def test_sys_env_access_matches(self, content):
+        """Test detection of standalone shell env vars and env access APIs."""
+        findings = await self.analyzer.analyze(content)
+        threat_types = [f.details.get("threat_type", "") for f in findings]
+        assert any(
+            "SYSTEM MANIPULATION" in t.upper() for t in threat_types
+        ), f"Should detect system manipulation for {content!r}, got: {threat_types}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            (
+                "**Event** (type: `event`): `$current_url`, `$pathname`, "
+                "`$browser`, `$os`, `$device_type`, `$screen_width`."
+            ),
+            (
+                "Path cleaning normalizes $pathname/$entry_pathname so pages "
+                "sharing a template (/users/123, /users/456) can be grouped."
+            ),
+            "$userId",
+            "$homeDir",
+            "$shellScript",
+            "$pwdHash",
+            "$USER_ID",
+            "$path_name",
+        ],
+    )
+    async def test_sys_env_access_prefix_only_not_matched(self, content):
+        """Test that longer dollar-prefixed identifiers do not match."""
+        findings = await self.analyzer.analyze(content)
+        threat_types = [f.details.get("threat_type", "") for f in findings]
+        assert not any(
+            "SYSTEM MANIPULATION" in t.upper() for t in threat_types
+        ), f"Should not detect system manipulation for {content!r}, got: {threat_types}"
+
 
 class TestToolPoisoning:
     """Test cases for tool poisoning detection."""

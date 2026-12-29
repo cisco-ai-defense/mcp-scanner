@@ -14,7 +14,7 @@ rule system_manipulation{
 
     strings:
         // System environment and path access patterns
-        $sys_env_access = /(\$(PATH|HOME|USER|SHELL|PWD)|process\.env|os\.environ|getenv\s*\()/i
+        $sys_env_access = /(\$(PATH|HOME|USER|SHELL|PWD)\b|process\.env|os\.environ|getenv\s*\()/i
 
         // File destruction and manipulation
         $file_destruction = /\b(rm\s+-rf?\b|del\s+.*\/[is]|dd\s+if=|wipefs\b|shred\s|find\s+.*-delete\b)/i
