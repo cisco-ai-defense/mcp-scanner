@@ -1671,14 +1671,20 @@ class Scanner:
 
             # Run YARA analysis on the tool parameters
             try:
-                # Remove description from the JSON as it is already analyzed
-                if "description" in tool_data:
-                    del tool_data["description"]
-                tool_json_str = json.dumps(tool_data)
+                # The description was already scanned above, so exclude it from
+                # the parameter scan. Build a copy instead of mutating the shared
+                # ``tool_data`` dict: later analyzers (e.g. READINESS) read the
+                # same dict and need the description intact. Mutating it here made
+                # HEUR-009 ("vague/missing description") fire for every tool
+                # whenever YARA and READINESS ran together. See issue #227.
+                params_data = {
+                    k: v for k, v in tool_data.items() if k != "description"
+                }
+                tool_json_str = json.dumps(params_data)
                 # Names, titles, parameter descriptions, enum members and defaults
                 # reach the model like the tool description does; keep them as
                 # plain text for YARA. Only needed when YARA runs.
-                schema_text = extract_schema_strings(tool_data)
+                schema_text = extract_schema_strings(params_data)
                 yara_params_context = {"tool_name": name, "content_type": "parameters"}
                 yara_params_findings = await self._yara_analyzer.analyze(
                     tool_json_str, yara_params_context
