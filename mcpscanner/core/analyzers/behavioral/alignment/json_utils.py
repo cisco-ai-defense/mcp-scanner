@@ -22,7 +22,10 @@ markdown-wrapped JSON transparently.
 """
 
 import json
+import re
 from typing import Any, Dict, Optional
+
+_FENCE_START = re.compile(r"```(\w*)\s*")
 
 
 def parse_json_from_llm(response: str) -> Optional[Dict[str, Any]]:
@@ -50,23 +53,29 @@ def parse_json_from_llm(response: str) -> Optional[Dict[str, Any]]:
 
 
 def _extract_json_from_markdown(response: str) -> Optional[Dict[str, Any]]:
-    """Extract a JSON object from markdown code blocks."""
-    try:
-        if "```json" in response:
-            start = response.find("```json") + 7
-            end = response.find("```", start)
-            json_str = response[start:end].strip()
-        elif "```" in response:
-            start = response.find("```") + 3
-            end = response.find("```", start)
-            json_str = response[start:end].strip()
-        else:
-            return None
+    """Extract a JSON object from markdown code blocks.
 
-        data = json.loads(json_str)
+    The JSON decoder decides where each object ends, so a code fence quoted
+    inside a JSON string does not cut the object short. A block labelled
+    ``json`` is preferred over the other blocks.
+    """
+    if not isinstance(response, str):
+        return None
+
+    decoder = json.JSONDecoder()
+    first_object = None
+    fence = _FENCE_START.search(response)
+    while fence:
+        position = fence.end()
+        try:
+            data, position = decoder.raw_decode(response, position)
+        except json.JSONDecodeError:
+            data = None
         if isinstance(data, dict):
-            return data
-    except (json.JSONDecodeError, TypeError):
-        pass
+            if fence.group(1).lower() == "json":
+                return data
+            if first_object is None:
+                first_object = data
+        fence = _FENCE_START.search(response, position)
 
-    return None
+    return first_object
