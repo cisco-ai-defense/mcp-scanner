@@ -372,14 +372,13 @@ class ReadinessAnalyzer(BaseAnalyzer):
 
     @staticmethod
     def _split_words(text: str) -> str:
-        """Lowercase text, with camelCase names split into separate words.
+        """Lowercase text, followed by a copy with camelCase names split.
 
-        An acronym ends where a capitalized word starts ("DBPurge"), but a
-        short ending such as the "s" in "DROPs" stays with its word.
+        The split finds "purge" in "DBPurge". The unsplit text is kept because
+        the split also breaks words such as "DROPped" into "dro pped".
         """
-        return re.sub(
-            r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]{2})", " ", text
-        ).lower()
+        split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+        return f"{text}\n{split}".lower()
 
     @staticmethod
     def _mentions_verb(text: str, *verbs: str) -> bool:
@@ -391,7 +390,9 @@ class ReadinessAnalyzer(BaseAnalyzer):
         forms = []
         for verb in verbs:
             stem, last = verb[:-1], verb[-1]
-            if last == "e":
+            if verb == "rm":
+                forms.append(verb)  # A command name: "rms" is another word
+            elif last == "e":
                 forms.append(f"{stem}(?:e|es|ed|ing)")
             elif last == "y" and stem[-1] not in "aeiou":
                 forms.append(f"{stem}(?:y|ies|ied|ying)")

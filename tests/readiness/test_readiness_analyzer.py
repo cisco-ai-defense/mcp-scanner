@@ -597,7 +597,7 @@ class TestHEUR010TooManyCapabilities:
                 {
                     "name": "test_tool",
                     "description": (
-                        "Creates, updated, deleting, queries, putting and stopped"
+                        "Creates, updated, deleting, queries, putting and STOPped"
                     ),
                 }
             )
@@ -986,6 +986,7 @@ class TestHEUR018DangerousOperationKeywords:
             ("document_retrieval", "Semantic retrieval over the document index"),
             ("report", "Get the executive summary of a report"),
             ("menu", "Return the options of a dropdown menu"),
+            ("calculate_rms", "Calculate the RMS amplitude of a signal"),
         ],
     )
     async def test_keywords_inside_other_words_no_finding(self, name, description):
@@ -1003,9 +1004,11 @@ class TestHEUR018DangerousOperationKeywords:
             ("deleteUser", "Takes one account id", "delete"),
             ("bulk_drop", "Takes one table name", "drop"),
             ("DBPurge", "Takes one table name", "purge"),
+            ("FSRm", "Takes one path", "rm"),
             ("cleanup", "Runs rm on one path", "rm"),
             ("cleanup", "Old rows are dropped", "drop"),
             ("cleanup", "DROPs one table", "drop"),
+            ("cleanup", "The table is DROPped", "drop"),
             ("cleanup", "Destroys the environment", "destroy"),
             ("cleanup", "The environment is destroyed", "destroy"),
             ("cleanup", "Useful for wiping a disk", "wipe"),
