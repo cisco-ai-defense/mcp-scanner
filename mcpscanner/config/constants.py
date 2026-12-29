@@ -116,7 +116,7 @@ class MCPScannerConstants:
     DEFAULT_PROMPTS_DIRECTORY: str = "data/prompts"
 
     # LLM Configuration Defaults
-    DEFAULT_LLM_MODEL: str = os.getenv("MCP_SCANNER_LLM_MODEL", "gpt-4o")
+    DEFAULT_LLM_MODEL: str = os.getenv("MCP_SCANNER_LLM_MODEL", "openai/gpt-6-luna")
     DEFAULT_LLM_MAX_TOKENS: int = int(
         os.getenv("MCP_SCANNER_DEFAULT_LLM_MAX_TOKENS", "1000")
     )

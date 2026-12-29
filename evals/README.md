@@ -46,7 +46,7 @@ export MCP_SCANNER_LLM_API_VERSION="2025-04-01-preview"
 
 # For OpenAI
 export MCP_SCANNER_LLM_API_KEY="your_openai_key"
-export MCP_SCANNER_LLM_MODEL="gpt-4o"
+export MCP_SCANNER_LLM_MODEL="openai/gpt-6-luna"
 
 # For AWS Bedrock
 export AWS_PROFILE="your-profile"

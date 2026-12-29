@@ -39,7 +39,7 @@ async def test_mcp_docstring_analyzer():
 
     config = Config(
         llm_provider_api_key=api_key,
-        llm_model="gpt-4o-mini",  # or your preferred model
+        llm_model="openai/gpt-6-luna",  # or your preferred model
         llm_max_tokens=1000,
         llm_temperature=0.1,
     )
@@ -115,7 +115,7 @@ async def test_inline_code():
 
     config = Config(
         llm_provider_api_key=api_key,
-        llm_model="gpt-4o-mini",
+        llm_model="openai/gpt-6-luna",
         llm_max_tokens=1000,
         llm_temperature=0.1,
     )

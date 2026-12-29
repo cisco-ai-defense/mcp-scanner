@@ -89,7 +89,7 @@ for finding in results["findings"]:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_SCANNER_LLM_API_KEY` | (none) | API key for the LLM provider (required for alignment) |
-| `MCP_SCANNER_LLM_MODEL` | `gpt-4o-mini` | LLM model to use |
+| `MCP_SCANNER_LLM_MODEL` | `openai/gpt-6-luna` | LLM model to use |
 | `MCP_SCANNER_LLM_BASE_URL` | (none) | Custom base URL for LLM API |
 | `MCP_SCANNER_LLM_API_VERSION` | (none) | LLM API version (e.g. for Azure) |
 | `MCP_SCANNER_NPM_DOCKER_IMAGE_NAME` | `mcp-scanner-npm` | Docker image name |

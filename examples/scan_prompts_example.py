@@ -36,7 +36,7 @@ async def scan_remote_server_prompts_example():
     config = Config(
         api_key=os.getenv("MCP_SCANNER_API_KEY"),
         llm_provider_api_key=os.getenv("MCP_SCANNER_LLM_API_KEY"),
-        llm_model=os.getenv("MCP_SCANNER_LLM_MODEL", "gpt-4o"),
+        llm_model=os.getenv("MCP_SCANNER_LLM_MODEL", "openai/gpt-6-luna"),
         llm_base_url=os.getenv("MCP_SCANNER_LLM_BASE_URL"),
     )
 

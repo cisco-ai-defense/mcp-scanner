@@ -183,7 +183,7 @@ The Behavioral Code Analyzer is the next-generation evolution of source code ana
 from mcpscanner.core.analyzers.behavioral.code_analyzer import BehavioralCodeAnalyzer
 from mcpscanner import Config
 
-config = Config(llm_provider_api_key="your-openai-key", llm_model="gpt-4o-mini")
+config = Config(llm_provider_api_key="your-openai-key", llm_model="openai/gpt-6-luna")
 analyzer = BehavioralCodeAnalyzer(config)
 findings = await analyzer.analyze("./mcp-server/", context={"file_path": "./mcp-server/"})
 ```

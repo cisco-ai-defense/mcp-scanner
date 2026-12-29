@@ -99,7 +99,7 @@ class ReadinessLLMJudge:
 
         Args:
             model: LiteLLM model identifier. Defaults to MCP_SCANNER_LLM_MODEL
-                   environment variable or 'gpt-4o'.
+                   environment variable or 'openai/gpt-6-luna'.
             api_key: API key for the LLM provider. Defaults to
                      MCP_SCANNER_LLM_API_KEY environment variable.
             api_base: Optional API base URL for self-hosted models.

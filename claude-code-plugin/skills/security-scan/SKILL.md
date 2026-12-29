@@ -203,7 +203,7 @@ export MCP_SCANNER_ENDPOINT="https://us.api.inspect.aidefense.security.cisco.com
 ```bash
 # OpenAI
 export MCP_SCANNER_LLM_API_KEY="your_openai_api_key"
-export MCP_SCANNER_LLM_MODEL="gpt-4o"
+export MCP_SCANNER_LLM_MODEL="openai/gpt-6-luna"
 
 # Azure OpenAI
 export MCP_SCANNER_LLM_BASE_URL="https://your-resource.openai.azure.com/"

@@ -57,8 +57,8 @@ async def demo_different_models():
     # Different model configurations to test
     model_configs = [
         {
-            "name": "GPT-4o (Default)",
-            "model": "gpt-4o",
+            "name": "GPT-6 Luna (Default)",
+            "model": "openai/gpt-6-luna",
             "max_tokens": 1000,
             "temperature": 0.1,
         },

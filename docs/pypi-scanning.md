@@ -110,7 +110,7 @@ See `examples/sdk_pypi_scanner.py` for a complete example.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_SCANNER_LLM_API_KEY` | (none) | API key for LLM provider (required for behavioral analysis) |
-| `MCP_SCANNER_LLM_MODEL` | `gpt-4o` | LLM model to use |
+| `MCP_SCANNER_LLM_MODEL` | `openai/gpt-6-luna` | LLM model to use |
 | `MCP_SCANNER_LLM_BASE_URL` | (none) | Custom base URL for LLM API (e.g., Azure OpenAI endpoint) |
 | `MCP_SCANNER_LLM_API_VERSION` | (none) | API version for LLM provider (e.g., `2024-02-15-preview`) |
 | `MCP_SCANNER_DOCKER_IMAGE_NAME` | `mcp-scanner-pypi` | Docker image name |
