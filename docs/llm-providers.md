@@ -52,7 +52,6 @@ export MCP_SCANNER_DEFAULT_LLM_TEMPERATURE="0.1"  # not used by gpt-5 models
 export MCP_SCANNER_DEFAULT_LLM_MAX_TOKENS="1000"
 export MCP_SCANNER_LLM_MAX_RETRIES="3"  # Number of retry attempts for LLM API calls
 export MCP_SCANNER_LLM_RETRY_BASE_DELAY="1.0"  # Base delay in seconds for exponential backoff
-export MCP_SCANNER_LLM_RATE_LIMIT_DELAY="1.0"
 export MCP_SCANNER_PROMPT_LENGTH_THRESHOLD="50000"  # Warn if prompt exceeds this length
 export MCP_SCANNER_MAX_FILE_SIZE_BYTES="1000000"  # Max file size (1MB) before warning
 export MCP_SCANNER_MAX_FUNCTION_SIZE_BYTES="51200"  # Max function size (50 KiB) before warning

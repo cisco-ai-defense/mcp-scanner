@@ -217,7 +217,8 @@ export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0"
 
 # Local LLM (Ollama, vLLM, LocalAI)
 export MCP_SCANNER_LLM_API_KEY="test"  # Required but can be any value
-export MCP_SCANNER_LLM_ENDPOINT="http://localhost:11434"
+export MCP_SCANNER_LLM_MODEL="ollama/llama2"  # LiteLLM model name, with its provider prefix
+export MCP_SCANNER_LLM_BASE_URL="http://localhost:11434"
 
 # Extended thinking models (longer timeout)
 export MCP_SCANNER_LLM_TIMEOUT=300
