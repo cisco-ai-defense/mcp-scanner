@@ -345,14 +345,14 @@ class ReadinessAnalyzer(BaseAnalyzer):
     def _parse_tool_definition(
         self, content: str, context: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
-        """Parse content as JSON tool definition."""
+        """Parse content as JSON tool definition, without its null fields."""
         # If context already has tool definition, use it
         if context and "tool_definition" in context:
-            return context["tool_definition"]
+            return self._drop_null_fields(context["tool_definition"])
 
         # Try to parse content as JSON
         try:
-            return json.loads(content)
+            return self._drop_null_fields(json.loads(content))
         except json.JSONDecodeError:
             # Content is plain text (description), wrap it
             tool_name = context.get("tool_name", "unknown") if context else "unknown"
@@ -360,6 +360,18 @@ class ReadinessAnalyzer(BaseAnalyzer):
                 "name": tool_name,
                 "description": content,
             }
+
+    @staticmethod
+    def _drop_null_fields(tool_def: Any) -> Any:
+        """Return a copy of the definition without null top-level fields.
+
+        ``Tool.model_dump_json()`` writes every optional field the server left
+        out as null. The checks test for a field with ``in`` or
+        ``get(field, default)``, which both treat null as a value.
+        """
+        if not isinstance(tool_def, dict):
+            return tool_def
+        return {key: value for key, value in tool_def.items() if value is not None}
 
     def _calculate_readiness_score(self, findings: List[SecurityFinding]) -> int:
         """Calculate readiness score (0-100) based on findings."""
