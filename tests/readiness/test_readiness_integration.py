@@ -156,6 +156,16 @@ class TestReadinessAnalyzerIntegration:
             [AnalyzerEnum.YARA, AnalyzerEnum.READINESS],
         )
 
+        # READINESS must actually have run, or the HEUR-009 absence check below
+        # would pass vacuously: _analyze_tool catches a READINESS exception,
+        # records it in analyzer_errors, and returns no READINESS findings.
+        assert result.analyzer_errors == []
+        assert AnalyzerEnum.READINESS in result.analyzers
+        readiness_findings = [
+            f for f in result.findings if f.analyzer == "READINESS"
+        ]
+        assert readiness_findings, "READINESS produced no findings; it did not run"
+
         # HEUR-009 (missing/vague description) must NOT fire: the tool has a
         # clear, sufficiently long description.
         heur_009 = [
