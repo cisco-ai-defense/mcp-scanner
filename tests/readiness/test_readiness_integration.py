@@ -24,6 +24,8 @@ import json
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
 
+from mcp.types import Tool
+
 from mcpscanner.config.config import Config
 from mcpscanner.core.scanner import Scanner
 from mcpscanner.core.models import AnalyzerEnum
@@ -270,6 +272,58 @@ class TestReadinessToolDefinitionParsing:
             if f.details and f.details.get("rule_id") == "HEUR-003"
         ]
         assert len(retry_findings) == 0
+
+
+class TestReadinessUnsetToolFields:
+    """Optional tool fields the server left out reach the analyzer as null."""
+
+    @staticmethod
+    async def _scan(tool):
+        scanner = Scanner(Config())
+        result = await scanner._analyze_tool(tool, [AnalyzerEnum.READINESS])
+        return result, {f.details["rule_id"] for f in result.findings}
+
+    @pytest.mark.asyncio
+    async def test_tool_without_description_is_analyzed(self):
+        """A missing description is a HEUR-009 finding, not a failed scan."""
+        tool = Tool(name="lookup", inputSchema={"type": "object", "properties": {}})
+
+        result, rule_ids = await self._scan(tool)
+
+        assert result.analyzer_errors == []
+        assert result.status == "completed"
+        assert "HEUR-009" in rule_ids
+
+    @pytest.mark.asyncio
+    async def test_unset_output_schema_is_reported(self):
+        """HEUR-008 fires when outputSchema is null, and not when it is set."""
+        fields = {
+            "name": "lookup",
+            "description": "Look up one weather station by its identifier.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+
+        _, without_schema = await self._scan(Tool(**fields))
+        _, with_schema = await self._scan(
+            Tool(**fields, outputSchema={"type": "object", "properties": {}})
+        )
+
+        assert "HEUR-008" in without_schema
+        assert "HEUR-008" not in with_schema
+
+    @pytest.mark.asyncio
+    async def test_null_fields_in_json_content(self):
+        """Null fields are ignored for raw JSON, and the input is not changed."""
+        tool_def = {"name": "lookup", "description": None, "outputSchema": None}
+        analyzer = ReadinessAnalyzer()
+
+        from_content = await analyzer.analyze(json.dumps(tool_def))
+        from_context = await analyzer.analyze("", {"tool_definition": tool_def})
+
+        for findings in (from_content, from_context):
+            rule_ids = {f.details["rule_id"] for f in findings}
+            assert {"HEUR-008", "HEUR-009"} <= rule_ids
+        assert tool_def == {"name": "lookup", "description": None, "outputSchema": None}
 
 
 class TestReadinessScoreInFindings:
