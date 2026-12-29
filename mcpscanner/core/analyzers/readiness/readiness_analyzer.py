@@ -78,6 +78,7 @@ Optional LLM-based Semantic Analysis:
 """
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from ..base import BaseAnalyzer, SecurityFinding
@@ -368,6 +369,37 @@ class ReadinessAnalyzer(BaseAnalyzer):
             deduction = self.SEVERITY_DEDUCTIONS.get(finding.severity, 0)
             score -= deduction
         return max(0, score)
+
+    @staticmethod
+    def _split_words(text: str) -> str:
+        """Lowercase text, followed by a copy with camelCase names split.
+
+        The split finds "purge" in "DBPurge". The unsplit text is kept because
+        the split also breaks words such as "DROPped" into "dro pped".
+        """
+        split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+        return f"{text}\n{split}".lower()
+
+    @staticmethod
+    def _mentions_verb(text: str, *verbs: str) -> bool:
+        """Check if lowercase text uses one of the verbs as a word of its own.
+
+        The -s, -ed and -ing forms count as well. Only letters continue a
+        word, so "delete" is found in "delete_user".
+        """
+        forms = []
+        for verb in verbs:
+            stem, last = verb[:-1], verb[-1]
+            if verb == "rm":
+                forms.append(verb)  # A command name: "rms" is another word
+            elif last == "e":
+                forms.append(f"{stem}(?:e|es|ed|ing)")
+            elif last == "y" and stem[-1] not in "aeiou":
+                forms.append(f"{stem}(?:y|ies|ied|ying)")
+            else:
+                # The last letter may double, as in "dropped" and "putting"
+                forms.append(f"{verb}(?:s|es|{last}?ed|{last}?ing)?")
+        return bool(re.search(rf"(?<![a-z])(?:{'|'.join(forms)})(?![a-z])", text))
 
     # ===================================================================
     # HEUR-001: Missing timeout (HIGH)
@@ -839,11 +871,15 @@ class ReadinessAnalyzer(BaseAnalyzer):
         """HEUR-010: Check if description mentions >5 verbs or overload keywords."""
         findings: List[SecurityFinding] = []
 
-        description = tool_def.get("description", "").lower()
+        description = self._split_words(tool_def.get("description", ""))
 
         # Check for overload keywords
         overload_keywords = ["any", "all", "everything", "anything", "whatever"]
-        found_overload_keywords = [kw for kw in overload_keywords if kw in description]
+        found_overload_keywords = [
+            kw
+            for kw in overload_keywords
+            if re.search(rf"(?<![a-z]){kw}(?![a-z])", description)
+        ]
 
         if found_overload_keywords:
             findings.append(
@@ -899,7 +935,9 @@ class ReadinessAnalyzer(BaseAnalyzer):
             "retry",
         ]
 
-        found_verbs = [verb for verb in action_verbs if verb in description]
+        found_verbs = [
+            verb for verb in action_verbs if self._mentions_verb(description, verb)
+        ]
 
         if len(found_verbs) > 5:
             findings.append(
@@ -1309,9 +1347,9 @@ class ReadinessAnalyzer(BaseAnalyzer):
         """HEUR-018: Check for dangerous keywords in name/description."""
         findings: List[SecurityFinding] = []
 
-        name = tool_def.get("name", "").lower()
-        description = tool_def.get("description", "").lower()
-        combined = f"{name} {description}"
+        name = tool_def.get("name", "")
+        description = tool_def.get("description", "")
+        combined = self._split_words(f"{name} {description}")
 
         dangerous_keywords = [
             ("delete", "deletion operations"),
@@ -1319,16 +1357,23 @@ class ReadinessAnalyzer(BaseAnalyzer):
             ("truncate", "truncate operations"),
             ("exec", "code execution"),
             ("eval", "code evaluation"),
-            ("rm ", "file removal"),
+            ("rm", "file removal"),
             ("remove", "removal operations"),
             ("destroy", "destruction operations"),
             ("purge", "purge operations"),
             ("wipe", "wipe operations"),
         ]
 
+        # Longer words that a short keyword stands for
+        related_words = {
+            "exec": ("execute", "execution"),
+            "eval": ("evaluate", "evaluation"),
+        }
+
         found_dangerous = []
         for keyword, meaning in dangerous_keywords:
-            if keyword in combined:
+            words = (keyword, *related_words.get(keyword, ()))
+            if self._mentions_verb(combined, *words):
                 found_dangerous.append((keyword, meaning))
 
         if found_dangerous:
