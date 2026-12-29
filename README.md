@@ -221,7 +221,7 @@ mcp-scanner --stdio-timeout 180 stdio --stdio-command uvx --stdio-arg mcp-clickh
 If you are using a local LLM endpoint such as Ollama, vLLM, or LocalAI,
 the `MCP_SCANNER_LLM_API_KEY` variable is still required but can be set to any value.
 
-Example:
+Example for Ollama:
 ```bash
 export MCP_SCANNER_LLM_API_KEY=test
 export MCP_SCANNER_LLM_MODEL=ollama/llama2  # LiteLLM model name, with its provider prefix
