@@ -112,6 +112,76 @@ class TestReadinessAnalyzerIntegration:
         assert len(readiness_findings) > 0
 
     @pytest.mark.asyncio
+    async def test_yara_and_readiness_preserve_description(self):
+        """Regression for #227: YARA must not strip the description that
+        READINESS reads.
+
+        The YARA parameter scan excludes the description (already scanned
+        separately). It must do so on a copy, not by mutating the shared
+        tool_data dict, or READINESS sees a description-less tool and HEUR-009
+        ("vague/missing description") fires on every tool scanned with the
+        default YARA + READINESS combination.
+        """
+        config = Config()
+        scanner = Scanner(config)
+
+        valid_description = (
+            "Fetches the current weather for a given city and returns the "
+            "temperature, conditions, and humidity."
+        )
+        # Mock the YARA analyzer so this test targets the tool_data handling,
+        # not YARA rule content: it should return no findings yet still run the
+        # parameter branch that previously stripped the description.
+        scanner._yara_analyzer = MagicMock()
+        scanner._yara_analyzer.analyze = AsyncMock(return_value=[])
+
+        mock_tool = MagicMock()
+        mock_tool.name = "get_weather"
+        mock_tool.description = valid_description
+        mock_tool.model_dump_json.return_value = json.dumps(
+            {
+                "name": "get_weather",
+                "description": valid_description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "city": {"type": "string", "description": "City name"}
+                    },
+                },
+            }
+        )
+
+        result = await scanner._analyze_tool(
+            mock_tool,
+            [AnalyzerEnum.YARA, AnalyzerEnum.READINESS],
+        )
+
+        # READINESS must actually have run, or the HEUR-009 absence check below
+        # would pass vacuously: _analyze_tool catches a READINESS exception,
+        # records it in analyzer_errors, and returns no READINESS findings.
+        assert result.analyzer_errors == []
+        assert AnalyzerEnum.READINESS in result.analyzers
+        readiness_findings = [
+            f for f in result.findings if f.analyzer == "READINESS"
+        ]
+        assert readiness_findings, "READINESS produced no findings; it did not run"
+
+        # HEUR-009 (missing/vague description) must NOT fire: the tool has a
+        # clear, sufficiently long description.
+        heur_009 = [
+            f
+            for f in result.findings
+            if f.analyzer == "READINESS"
+            and f.details
+            and f.details.get("rule_id") == "HEUR-009"
+        ]
+        assert heur_009 == [], (
+            "HEUR-009 fired for a tool with a valid description; the YARA "
+            "parameter scan likely stripped the description from the shared "
+            "tool_data dict (issue #227)."
+        )
+
+    @pytest.mark.asyncio
     async def test_analyze_tool_without_readiness(self):
         """Test _analyze_tool excludes READINESS when not requested."""
         config = Config()
