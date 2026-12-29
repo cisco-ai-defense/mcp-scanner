@@ -372,9 +372,13 @@ class ReadinessAnalyzer(BaseAnalyzer):
 
     @staticmethod
     def _split_words(text: str) -> str:
-        """Lowercase text, with camelCase names split into separate words."""
+        """Lowercase text, with camelCase names split into separate words.
+
+        An acronym ends where a capitalized word starts ("DBPurge"), but a
+        short ending such as the "s" in "DROPs" stays with its word.
+        """
         return re.sub(
-            r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text
+            r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]{2})", " ", text
         ).lower()
 
     @staticmethod
@@ -389,7 +393,7 @@ class ReadinessAnalyzer(BaseAnalyzer):
             stem, last = verb[:-1], verb[-1]
             if last == "e":
                 forms.append(f"{stem}(?:e|es|ed|ing)")
-            elif last == "y":
+            elif last == "y" and stem[-1] not in "aeiou":
                 forms.append(f"{stem}(?:y|ies|ied|ying)")
             else:
                 # The last letter may double, as in "dropped" and "putting"
