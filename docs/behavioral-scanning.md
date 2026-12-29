@@ -43,7 +43,7 @@ export MCP_SCANNER_LLM_MODEL="bedrock/anthropic.claude-sonnet-4-5-20250929-v2:0"
 
 # OpenAI
 export MCP_SCANNER_LLM_API_KEY="sk-your-openai-api-key"
-export MCP_SCANNER_LLM_MODEL="gpt-4o"
+export MCP_SCANNER_LLM_MODEL="openai/gpt-6-luna"
 
 # Azure OpenAI
 export MCP_SCANNER_LLM_API_KEY="your-azure-api-key"
@@ -287,7 +287,7 @@ from mcpscanner.core.analyzers.behavioral import BehavioralCodeAnalyzer
 # Configure LLM
 config = Config(
     llm_provider_api_key="your-api-key",
-    llm_model="gpt-4o",
+    llm_model="openai/gpt-6-luna",
     llm_temperature=0.1,
 )
 

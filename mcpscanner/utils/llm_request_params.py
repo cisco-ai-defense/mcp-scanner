@@ -28,8 +28,17 @@ def apply_model_constraints(model: str, params: dict) -> None:
     """Adjust completion params for models with stricter API rules."""
     if not supports_temperature(model):
         params.pop("temperature", None)
-    if "gpt-5" not in model.lower():
+    model_name = model.lower()
+    is_luna = model_name in ("gpt-6-luna", "openai/gpt-6-luna")
+    if not is_luna and "gpt-5" not in model_name:
         return
     if "max_tokens" in params:
         params["max_completion_tokens"] = params.pop("max_tokens")
-    params["temperature"] = 1
+    if is_luna:
+        # It reasons by default, which uses up the reply budget and rules out a
+        # custom temperature.
+        params["reasoning_effort"] = "none"
+        # LiteLLM 1.93.2 drops reasoning_effort for this model unless allowed.
+        params["allowed_openai_params"] = ["reasoning_effort"]
+    else:
+        params["temperature"] = 1

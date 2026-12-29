@@ -392,7 +392,7 @@ analyzer = ReadinessAnalyzer(enable_llm_judge=True)
 # Or override model/key directly
 analyzer = ReadinessAnalyzer(
     enable_llm_judge=True,
-    llm_model="gpt-4o",
+    llm_model="openai/gpt-6-luna",
     llm_api_key="your-api-key"
 )
 ```

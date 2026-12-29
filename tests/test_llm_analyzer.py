@@ -18,11 +18,15 @@
 
 import pytest
 import json
+import runpy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from mcpscanner.config import Config
+from mcpscanner.config import Config, constants
 from mcpscanner.core.analyzers.llm_analyzer import LLMAnalyzer
 from mcpscanner.core.analyzers.base import SecurityFinding
+from mcpscanner.utils.llm_request_params import apply_model_constraints
 
 
 class TestLLMPromptLoading:
@@ -541,3 +545,87 @@ def test_supports_temperature_for_non_claude_models(model):
     from mcpscanner.utils.llm_request_params import supports_temperature
 
     assert supports_temperature(model)
+
+
+def test_default_llm_model_without_env_override(monkeypatch):
+    """The built-in default is an OpenAI model that LiteLLM can route."""
+    monkeypatch.delenv("MCP_SCANNER_LLM_MODEL", raising=False)
+    defaults = runpy.run_path(constants.__file__)["CONSTANTS"]
+    assert defaults.DEFAULT_LLM_MODEL == "openai/gpt-6-luna"
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "openai/gpt-6-luna"])
+def test_apply_model_constraints_for_luna(model):
+    """GPT-6 Luna gets the renamed limit, no reasoning, and its temperature."""
+    params = {"max_tokens": 1000, "temperature": 0.2}
+    apply_model_constraints(model, params)
+    assert params == {
+        "max_completion_tokens": 1000,
+        "temperature": 0.2,
+        "reasoning_effort": "none",
+        "allowed_openai_params": ["reasoning_effort"],
+    }
+
+
+@pytest.mark.parametrize("model", ["azure/gpt-6-luna", "openai/my-gpt-6-luna"])
+def test_apply_model_constraints_ignores_luna_lookalikes(model):
+    """An Azure deployment or a proxy alias may serve another model."""
+    params = {"max_tokens": 1000, "temperature": 0.2}
+    apply_model_constraints(model, params)
+    assert params == {"max_tokens": 1000, "temperature": 0.2}
+
+
+@pytest.mark.asyncio
+async def test_luna_request_body_through_litellm(monkeypatch):
+    """The adjusted parameters survive LiteLLM and reach the API."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    requests = []
+
+    class CompletionHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            content_length = int(self.headers["Content-Length"])
+            requests.append(json.loads(self.rfile.read(content_length)))
+            response = {
+                "id": "test-completion",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "{}"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+
+    with HTTPServer(("127.0.0.1", 0), CompletionHandler) as server:
+        config = Config(
+            llm_provider_api_key="test-api-key",
+            llm_model="openai/gpt-6-luna",
+            llm_base_url=f"http://127.0.0.1:{server.server_port}/v1",
+            llm_max_tokens=1000,
+            llm_temperature=0.2,
+            llm_max_retries=0,
+            llm_timeout=5,
+        )
+        analyzer = LLMAnalyzer(config)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            await analyzer._make_llm_request([{"role": "user", "content": "hi"}])
+        finally:
+            server.shutdown()
+            thread.join()
+
+    (body,) = requests
+    assert body["model"] == "gpt-6-luna"
+    assert body["max_completion_tokens"] == 1000
+    assert body["reasoning_effort"] == "none"
+    assert body["temperature"] == 0.2
+    assert "max_tokens" not in body
