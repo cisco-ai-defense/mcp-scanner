@@ -61,6 +61,8 @@ By default, the analyzer queries PyPI. You can switch to the OSV database:
 mcp-scanner vulnerable-package /path/to/requirements.txt --vulnerability-service osv
 ```
 
+OSV does not report packages it has no data for. A package that is not on PyPI, such as an internal one, looks the same as a package with no known vulnerabilities and is reported as clean. Use the default `pypi` service to have these packages reported as skipped.
+
 ### Output Formats
 
 ```bash
@@ -131,6 +133,10 @@ skip dependency resolution:
 ```bash
 mcp-scanner vulnerable-package requirements.txt --no-deps --disable-pip
 ```
+
+### Packages That Could Not Be Audited
+
+When pip-audit reports that it could not check a package (for example, an internal package that is not on PyPI, when using the default `pypi` service), that package is reported with status `skipped` (`is_safe: null`, severity `UNKNOWN`) and pip-audit's reason. The scan is not reported as safe, even if no vulnerabilities were found in the other packages.
 
 ### Finding Structure
 

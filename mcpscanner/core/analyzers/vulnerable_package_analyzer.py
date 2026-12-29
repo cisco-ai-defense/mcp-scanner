@@ -461,9 +461,16 @@ class VulnerablePackageAnalyzer:
         total_packages = len(dependencies)
         vulnerable_packages = 0
         total_vulns = 0
+        not_audited: List[Dict[str, str]] = []
 
         for dep in dependencies:
             name = dep.get("name", "unknown")
+            # pip-audit sets skip_reason instead of vulns when it could not
+            # check a package (e.g. it is not on PyPI), so it is not clean.
+            if dep.get("skip_reason"):
+                not_audited.append({"name": name, "reason": dep["skip_reason"]})
+                continue
+
             version = dep.get("version", "unknown")
             vulns = dep.get("vulns", [])
 
@@ -481,16 +488,18 @@ class VulnerablePackageAnalyzer:
             "total_packages": total_packages,
             "vulnerable_packages": vulnerable_packages,
             "total_vulnerabilities": total_vulns,
-            "clean_packages": total_packages - vulnerable_packages,
+            "clean_packages": total_packages - vulnerable_packages - len(not_audited),
+            "not_audited": not_audited,
             "source": source,
         }
 
         logger.info(
             "vulnerable-package scan summary: %d packages scanned, "
-            "%d vulnerable (%d total vulnerabilities)",
+            "%d vulnerable (%d total vulnerabilities), %d not audited",
             total_packages,
             vulnerable_packages,
             total_vulns,
+            len(not_audited),
         )
 
         return findings

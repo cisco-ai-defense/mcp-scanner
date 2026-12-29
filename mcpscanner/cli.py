@@ -3001,6 +3001,7 @@ async def main():
             )
 
             findings = analyzer.analyze_path(scan_path)
+            not_audited = (analyzer.last_scan_summary or {}).get("not_audited", [])
 
             results = []
             if findings:
@@ -3064,7 +3065,7 @@ async def main():
                         }
                     },
                 })
-            else:
+            elif not not_audited:
                 results.append({
                     "package_name": scan_path,
                     "vulnerability_description": f"Vulnerable package scan of {os.path.basename(scan_path)}",
@@ -3081,13 +3082,36 @@ async def main():
                     },
                 })
 
+            # Packages pip-audit could not check are neither safe nor vulnerable.
+            for dep in not_audited:
+                results.append({
+                    "package_name": dep["name"],
+                    "vulnerability_description": (
+                        f"{dep['name']} was not audited: {dep['reason']}"
+                    ),
+                    "status": "skipped",
+                    "is_safe": None,
+                    "findings": {
+                        "vulnerable_package_analyzer": {
+                            "severity": "UNKNOWN",
+                            "threat_summary": f"Not audited: {dep['reason']}",
+                            "threat_names": [],
+                            "total_findings": 0,
+                            "mcp_taxonomies": [],
+                            "status": "skipped",
+                        }
+                    },
+                })
+
             if analyzer.last_scan_summary:
                 summary = analyzer.last_scan_summary
                 logger.info(
-                    "vulnerable-package summary: %d packages, %d vulnerable (%d total vulns)",
+                    "vulnerable-package summary: %d packages, %d vulnerable "
+                    "(%d total vulns), %d not audited",
                     summary.get("total_packages", 0),
                     summary.get("vulnerable_packages", 0),
                     summary.get("total_vulnerabilities", 0),
+                    len(not_audited),
                 )
 
             selected_analyzers = [AnalyzerEnum.VULNERABLE_PACKAGE]
