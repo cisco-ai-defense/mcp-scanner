@@ -109,20 +109,21 @@ def _is_declaration_file(path: Path) -> bool:
     return path.name.lower().endswith(_JS_DECLARATION_SUFFIXES)
 
 
-def _is_build_reexport_stub(path: Path) -> bool:
-    """True for a small entry file that only re-exports build output, such
-    as a root ``index.js`` containing ``module.exports = require('./dist')``
-    or a bin shim ``#!/usr/bin/env node`` + ``require("./dist/cli.js")``.
+def _reexported_build_paths(path: Path) -> Optional[Set[str]]:
+    """Return the build output paths that a small entry file forwards to, or
+    ``None`` when the file does anything else. Examples are a root ``index.js``
+    containing ``module.exports = require('./dist')`` or a bin shim
+    ``#!/usr/bin/env node`` + ``require("./dist/cli.js")``.
 
-    An empty or comment-only file holds no code either, so it counts as a
-    stub and does not keep build output from being scanned.
+    An empty or comment-only file holds no code either, so it gives an empty
+    set and does not keep build output from being scanned.
     """
     try:
         if path.stat().st_size > _REEXPORT_STUB_MAX_BYTES:
-            return False
+            return None
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
+        return None
     code = _JS_COMMENTS.sub("", _JS_SHEBANG.sub("", text))
     code = _JS_TRAILING_COMMENT.sub("", code)
     code = _JS_CLOSE_BREAK.sub(r"\1", _JS_OPEN_BREAK.sub(r"\1", code))
@@ -132,7 +133,14 @@ def _is_build_reexport_stub(path: Path) -> bool:
         for statement in line.split(";")
         if statement.strip()
     ]
-    return all(_REEXPORT_STUB_LINE.match(statement) for statement in statements)
+    if not all(_REEXPORT_STUB_LINE.match(statement) for statement in statements):
+        return None
+    specs = re.findall(_BUILD_DIR_SPEC, "\n".join(statements))
+    return {posixpath.normpath(spec[1:-1]) for spec in specs}
+
+
+def _is_build_reexport_stub(path: Path) -> bool:
+    return _reexported_build_paths(path) is not None
 
 
 def _is_primary_js_source(path: Path) -> bool:
@@ -223,10 +231,14 @@ def _source_key(path: Path) -> Tuple[str, ...]:
 
 
 def _runs_unpublished_source(root: Path, files: List[str]) -> bool:
-    """Whether ``package.json`` runs build output whose source is not among
-    ``files``. Any code in ``files`` is then something else, such as a
-    ``postinstall.cjs`` or ``eslint.config.mjs`` published next to ``dist/``."""
+    """Whether ``package.json`` or a root re-export stub (``index.js`` with
+    ``require('./dist')``) runs build output whose source is not among ``files``.
+    Any code in ``files`` is then something else, such as a ``postinstall.cjs``
+    or ``eslint.config.mjs`` published next to ``dist/``."""
     targets = _build_output_targets(root)
+    for f in files:
+        if Path(f).parent == root and not _is_declaration_file(Path(f)):
+            targets |= _reexported_build_paths(Path(f)) or set()
     if not targets:
         return False
     sources = {

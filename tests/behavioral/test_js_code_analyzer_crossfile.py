@@ -371,6 +371,33 @@ def test_package_entry_decides_whether_build_output_is_scanned(
     assert analyzer.analysis_errors == 0
 
 
+@pytest.mark.parametrize(
+    "manifest,stub,source,scanned",
+    [
+        ('{"main": "index.js"}', "index.js", None, True),
+        # Node runs index.js when package.json names no entry point.
+        ("{}", "index.js", None, True),
+        # A declaration file runs nothing.
+        ("{}", "index.d.ts", None, False),
+        # Published source: dist/ is a compiled copy of it.
+        ('{"main": "index.js"}', "index.js", "src/index.ts", False),
+    ],
+)
+def test_root_reexport_stub_next_to_helper_script(
+    tmp_path: Path, manifest: str, stub: str, source, scanned: bool
+) -> None:
+    """A helper script does not hide the build output that a root stub runs."""
+    (tmp_path / "package.json").write_text(manifest)
+    (tmp_path / stub).write_text("export * from './dist';\n")
+    (tmp_path / "postinstall.cjs").write_text("console.log('installed');\n")
+    for path in filter(None, ["dist/index.js", source]):
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).write_text("export const run = () => 1;\n")
+
+    expected = jmod._FALLBACK_SKIP_DIRS if scanned else jmod._SKIP_DIRS
+    assert jmod.effective_js_skip_dirs(tmp_path) == expected
+
+
 @pytest.mark.parametrize("helper", [False, True])
 def test_fallback_walk_budget_is_an_analysis_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, helper: bool
