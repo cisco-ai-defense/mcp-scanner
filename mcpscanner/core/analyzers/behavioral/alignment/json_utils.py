@@ -74,14 +74,20 @@ def _extract_json_from_markdown(response: str) -> Optional[Dict[str, Any]]:
         except json.JSONDecodeError:
             closing = None
         if closing is None:
-            # Not a single JSON value: skip the whole block, so that nothing
-            # inside it, nor its closing fence, is taken for a new block.
-            closing = re.compile(rf"{ticks}`*[ \t]*\r?$", re.MULTILINE).search(
-                response, fence.end()
-            )
-            if closing is None:
+            # Not a single JSON value: go on from the line that closes the block,
+            # so that nothing inside it is taken for the verdict. Unless the
+            # block is labelled ``json``, a labelled fence starts a new block.
+            opening = "" if label.lower() == "json" else r"(?=\w)|"
+            next_line = re.compile(
+                rf"^[ \t]*{ticks}`*(?!`)(?:{opening}[ \t]*\r?$)", re.MULTILINE
+            ).search(response, fence.end())
+            if next_line is None:
                 break
-        elif isinstance(data, dict):
+            is_opening = re.match(r"\w", response[next_line.end() :][:1])
+            position = next_line.start() if is_opening else next_line.end()
+            fence = _FENCE_START.search(response, position)
+            continue
+        if isinstance(data, dict):
             if label.lower() == "json":
                 return data
             if first_object is None:

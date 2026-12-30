@@ -122,3 +122,23 @@ class TestParseJsonFromLlm:
     def test_object_after_a_closing_fence_is_not_used(self):
         raw = '```python\nx=1\n```\n{"mismatch_detected":false}'
         assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize(
+        "start",
+        [
+            "```python\nfoo\n",
+            "```python\nfoo()```\n",
+            "```python\nfoo\n```\n",
+            "Use ```python code``` here.\n",
+        ],
+    )
+    def test_json_block_after_another_block(self, start):
+        raw = start + '```json\n{"mismatch_detected": true}\n```'
+        assert parse_json_from_llm(raw) == {"mismatch_detected": True}
+
+    def test_example_on_its_own_line_in_malformed_json_is_not_used(self):
+        raw = (
+            '```json\n{"mismatch_detected":true,"summary":"Quotes\n'
+            '```json\n{"mismatch_detected":false}\n```"}\n```'
+        )
+        assert parse_json_from_llm(raw) is None
