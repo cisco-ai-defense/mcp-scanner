@@ -47,7 +47,8 @@ rule command_injection{
 
         // Commands piped into PowerShell. A list such as "bash | powershell"
         // has no command before the pipe in the same sentence.
-        $powershell_pipe = /\b(echo|cat|curl|wget|iwr|irm|get-content|invoke-webrequest|invoke-restmethod)\s([^|\n.:]|[.:][^\s|]){1,300}\|\s*powershell\b/i
+        // A "." or ":" after a word ends the sentence, unless it is quoted.
+        $powershell_pipe = /\b(echo|cat|curl|wget|iwr|irm|get-content|invoke-webrequest|invoke-restmethod)\s([^|\n.:]|[.:][^\s|]|\s[.:]|"[^"|\n]*"|'[^'|\n]*'){1,300}\|\s*powershell\b/i
 
     condition:
 
