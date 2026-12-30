@@ -96,7 +96,55 @@ class SchemaReferenceAnalyzer(BaseAnalyzer):
         return findings
 
     @staticmethod
-    def _classify_ref(ref: str) -> Optional[tuple[str, str]]:
+    def _parse_ip_address(
+        host: str,
+    ) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """Parse standard IP addresses and alternate IPv4 host notations."""
+        try:
+            return ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        # Handle POSIX inet_aton / WHATWG IPv4 forms without DNS
+        # (e.g. 127.1, 2130706433, 0x7f000001, 0177.0.0.1).
+        parts = host.split(".")
+        if not 1 <= len(parts) <= 4 or any(not p for p in parts):
+            return None
+        hex_chars = "0123456789abcdefABCDEF"
+        numbers: list[int] = []
+        for part in parts:
+            if part.startswith(("0x", "0X")):
+                digits = part[2:]
+                if not digits or not all(ch in hex_chars for ch in digits):
+                    return None
+                sig = digits.lstrip("0") or "0"
+                if len(sig) > 8:
+                    return None
+                numbers.append(int(sig, 16))
+            elif part.startswith("0") and len(part) > 1:
+                if not all(ch in "01234567" for ch in part):
+                    return None
+                sig = part.lstrip("0") or "0"
+                if len(sig) > 11:
+                    return None
+                numbers.append(int(sig, 8))
+            elif part.isascii() and part.isdigit():
+                if len(part) > 10:
+                    return None
+                numbers.append(int(part, 10))
+            else:
+                return None
+        if any(n > 255 for n in numbers[:-1]):
+            return None
+        last_limit = 1 << (8 * (5 - len(numbers)))
+        if numbers[-1] >= last_limit:
+            return None
+        ipv4_int = numbers[-1]
+        for index, value in enumerate(numbers[:-1]):
+            ipv4_int += value << (8 * (3 - index))
+        return ipaddress.IPv4Address(ipv4_int)
+
+    @classmethod
+    def _classify_ref(cls, ref: str) -> Optional[tuple[str, str]]:
         """Return severity and location class; local fragments need no finding."""
         if ref.startswith("#"):
             return None
@@ -109,14 +157,12 @@ class SchemaReferenceAnalyzer(BaseAnalyzer):
             return "HIGH", "local-file"
         if parsed.scheme in ("http", "https") or parsed.netloc:
             if host:
-                try:
-                    address = ipaddress.ip_address(host)
-                except ValueError:
-                    address = None
+                normalized_host = host.lower().rstrip(".")
+                address = cls._parse_ip_address(normalized_host)
                 if (
-                    host.lower() == "localhost"
-                    or host.lower().endswith(".localhost")
-                    or host.lower().endswith(".local")
+                    normalized_host == "localhost"
+                    or normalized_host.endswith(".localhost")
+                    or normalized_host.endswith(".local")
                     or (address is not None and not address.is_global)
                 ):
                     return "HIGH", "private-network"
