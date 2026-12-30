@@ -46,8 +46,8 @@ rule command_injection{
         $powershell_cmds = /\b(encoded\s+powershell\b|powershell(\.exe)?["']?\s+["']?([&(]\s*)*["']?(-[a-z]|\/(c|command|e|ec|enc|encodedcommand|ep|executionpolicy|f|file|nop|noprofile|w|windowstyle)\b|\$[a-z(]|\{|[^\s"'|]{1,200}\.ps1\b|(iex|iwr|irm)\b|invoke-[a-z]|(add|clear|copy|get|move|new|remove|rename|restart|set|start|stop)-(bitstransfer|childitem|computer|content|credential|eventlog|executionpolicy|item|itemproperty|job|mppreference|object|process|service|type)\b))/i
 
         // Commands piped into PowerShell. A list such as "bash | powershell"
-        // has no command before the pipe.
-        $powershell_pipe = /\b(echo|cat|curl|wget|iwr|irm|get-content|invoke-webrequest|invoke-restmethod)\s[^|\n]{1,300}\|\s*powershell\b/i
+        // has no command before the pipe in the same sentence.
+        $powershell_pipe = /\b(echo|cat|curl|wget|iwr|irm|get-content|invoke-webrequest|invoke-restmethod)\s([^|\n.:]|[.:][^\s|]){1,300}\|\s*powershell\b/i
 
     condition:
 
