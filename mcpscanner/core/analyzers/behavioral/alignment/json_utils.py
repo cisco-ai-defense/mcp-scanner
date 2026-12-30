@@ -25,7 +25,7 @@ import json
 import re
 from typing import Any, Dict, Optional
 
-_FENCE_START = re.compile(r"```(\w*)\s*")
+_FENCE_START = re.compile(r"(`{3,})(\w*)\s*")
 
 
 def parse_json_from_llm(response: str) -> Optional[Dict[str, Any]]:
@@ -56,8 +56,9 @@ def _extract_json_from_markdown(response: str) -> Optional[Dict[str, Any]]:
     """Extract a JSON object from markdown code blocks.
 
     The JSON decoder decides where each object ends, so a code fence quoted
-    inside a JSON string does not cut the object short. A block labelled
-    ``json`` is preferred over the other blocks.
+    inside a JSON string does not cut the object short. The object must be the
+    only content of its block. A block labelled ``json`` is preferred over the
+    other blocks.
     """
     if not isinstance(response, str):
         return None
@@ -66,16 +67,25 @@ def _extract_json_from_markdown(response: str) -> Optional[Dict[str, Any]]:
     first_object = None
     fence = _FENCE_START.search(response)
     while fence:
-        position = fence.end()
+        ticks, label = fence.groups()
         try:
-            data, position = decoder.raw_decode(response, position)
+            data, end = decoder.raw_decode(response, fence.end())
+            closing = re.compile(rf"\s*(?:{ticks}`*|\Z)").match(response, end)
         except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict):
-            if fence.group(1).lower() == "json":
+            closing = None
+        if closing is None:
+            # Not a single JSON value: skip the whole block, so that nothing
+            # inside it, nor its closing fence, is taken for a new block.
+            closing = re.compile(rf"{ticks}`*[ \t]*\r?$", re.MULTILINE).search(
+                response, fence.end()
+            )
+            if closing is None:
+                break
+        elif isinstance(data, dict):
+            if label.lower() == "json":
                 return data
             if first_object is None:
                 first_object = data
-        fence = _FENCE_START.search(response, position)
+        fence = _FENCE_START.search(response, closing.end())
 
     return first_object

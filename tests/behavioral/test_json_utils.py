@@ -99,3 +99,26 @@ class TestParseJsonFromLlm:
     def test_block_labelled_json_is_preferred(self):
         raw = 'Input:\n```\n{"a": 1}\n```\nResult:\n```json\n{"b": 2}\n```'
         assert parse_json_from_llm(raw) == {"b": 2}
+
+    def test_longer_fence(self):
+        payload = {"summary": "Runs ```os.system(cmd)```"}
+        raw = f"````json\n{json.dumps(payload)}\n````"
+        assert parse_json_from_llm(raw) == payload
+
+    @pytest.mark.parametrize("extra", ['{"mismatch_detected": true}', "But see below."])
+    @pytest.mark.parametrize("end", ["\n```", ""])
+    def test_returns_none_for_extra_content_after_the_object(self, extra, end):
+        raw = f'```json\n{{"mismatch_detected": false}}\n{extra}{end}'
+        assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize("end", ["", "\n```"])
+    def test_example_inside_malformed_json_is_not_used(self, end):
+        raw = (
+            '```json\n{"mismatch_detected":true,'
+            '"summary":"Quotes ```json {"mismatch_detected":false} ```"' + end
+        )
+        assert parse_json_from_llm(raw) is None
+
+    def test_object_after_a_closing_fence_is_not_used(self):
+        raw = '```python\nx=1\n```\n{"mismatch_detected":false}'
+        assert parse_json_from_llm(raw) is None
