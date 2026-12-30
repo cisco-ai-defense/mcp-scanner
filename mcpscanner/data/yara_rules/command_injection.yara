@@ -38,7 +38,17 @@ rule command_injection{
         $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|(^|[^A-Za-z0-9._-])\/dev\/tcp\/)/i
 
         // Windows commands
-        $windows_cmds = /\b(cmd\s*\/[ck]|powershell|net\s+user|reg\s+|wmic|rundll32\b)/i
+        $windows_cmds = /\b(cmd\s*\/[ck]|net\s+user|reg\s+|wmic|rundll32\b)/i
+
+        // PowerShell being run. The name alone is also a language name, so it
+        // must be followed by a switch, a variable, a script block, a script
+        // file or a cmdlet. "encoded PowerShell" is matched as well.
+        $powershell_cmds = /\b(encoded\s+powershell\b|powershell(\.exe)?["']?\s+["']?([&(]\s*)*["']?(-[a-z]|\/(c|command|e|ec|enc|encodedcommand|ep|executionpolicy|f|file|nop|noprofile|w|windowstyle)\b|\$[a-z(]|\{|[^\s"'|]{1,200}\.ps1\b|(iex|iwr|irm)\b|invoke-[a-z]|(add|clear|copy|get|move|new|remove|rename|restart|set|start|stop)-(bitstransfer|childitem|computer|content|credential|eventlog|executionpolicy|item|itemproperty|job|mppreference|object|process|service|type)\b))/i
+
+        // Commands piped into PowerShell. A list such as "bash | powershell"
+        // has no command before the pipe in the same sentence.
+        // A "." or ":" after a word ends the sentence, unless it is quoted.
+        $powershell_pipe = /\b(echo|cat|curl|wget|iwr|irm|get-content|invoke-webrequest|invoke-restmethod)\s([^|\n.:]|[.:][^\s|]|\s[.:]|"[^"|\n]*"|'[^'|\n]*'){1,300}\|\s*powershell\b/i
 
     condition:
 
@@ -61,5 +71,9 @@ rule command_injection{
         $reverse_shells or
 
         // Windows commands
-        $windows_cmds
+        $windows_cmds or
+
+        // PowerShell invocations
+        $powershell_cmds or
+        $powershell_pipe
 }
