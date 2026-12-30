@@ -116,12 +116,20 @@ class SchemaReferenceAnalyzer(BaseAnalyzer):
                 digits = part[2:]
                 if not digits or not all(ch in hex_chars for ch in digits):
                     return None
-                numbers.append(int(digits, 16))
+                sig = digits.lstrip("0") or "0"
+                if len(sig) > 8:
+                    return None
+                numbers.append(int(sig, 16))
             elif part.startswith("0") and len(part) > 1:
                 if not all(ch in "01234567" for ch in part):
                     return None
-                numbers.append(int(part, 8))
+                sig = part.lstrip("0") or "0"
+                if len(sig) > 11:
+                    return None
+                numbers.append(int(sig, 8))
             elif part.isascii() and part.isdigit():
+                if len(part) > 10:
+                    return None
                 numbers.append(int(part, 10))
             else:
                 return None
