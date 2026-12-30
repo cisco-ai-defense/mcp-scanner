@@ -94,7 +94,10 @@ _REEXPORT_STUB_LINE = re.compile(
     rf"""|import\s+{_BUILD_DIR_SPEC};?"""
     r""")$"""
 )
-_JS_COMMENTS = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
+# An unclosed ``/*`` runs to the end of the file, so the rest is read once.
+_JS_COMMENTS = re.compile(
+    r"/\*.*?(?:\*/|\Z)|^[^\S\n]*//[^\n]*", re.DOTALL | re.MULTILINE
+)
 # A ``// comment`` after a statement that ends in ``;``, ``)`` or a quote,
 # e.g. ``module.exports = require('./dist'); // generated``.
 _JS_TRAILING_COMMENT = re.compile(r"""(?<=[;)"'])\s*//[^\n]*$""", re.MULTILINE)
@@ -102,7 +105,9 @@ _JS_SHEBANG = re.compile(r"\A#![^\n]*")
 # Line breaks inside a statement's parentheses or braces, so that
 # ``require(\n  "./dist"\n)`` is matched as one statement.
 _JS_OPEN_BREAK = re.compile(r"([({,])\s*\n\s*")
-_JS_CLOSE_BREAK = re.compile(r"\s*\n\s*([)}])")
+# Starts only at the first character of a whitespace run and splits it at its first
+# line break, so that a long run of blank lines is read once.
+_JS_CLOSE_BREAK = re.compile(r"(?<!\s)[^\S\n]*\n\s*([)}])")
 
 
 def _is_declaration_file(path: Path) -> bool:

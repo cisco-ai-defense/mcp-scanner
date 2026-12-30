@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -252,6 +253,7 @@ def test_find_js_files_falls_back_to_build_output_only_package(
         ("index.js", ""),
         ("index.js", "// placeholder\n"),
         ("index.js", "/* generated */\n"),
+        ("index.js", "/* never closed\n"),
         # Trailing comment after the re-export.
         ("index.js", "module.exports = require('./dist'); // generated\n"),
         # The usual bin shim: shebang plus a bare require.
@@ -396,6 +398,18 @@ def test_root_reexport_stub_next_to_helper_script(
 
     expected = jmod._FALLBACK_SKIP_DIRS if scanned else jmod._SKIP_DIRS
     assert jmod.effective_js_skip_dirs(tmp_path) == expected
+
+
+def test_multiline_reexport_with_many_blank_lines_is_read_quickly(
+    tmp_path: Path,
+) -> None:
+    """Blank lines neither hide a split re-export nor slow the check down."""
+    stub = tmp_path / "index.js"
+    blank = "\n" * 2000
+    stub.write_text(f"{blank}module.exports = require(\n\n  './dist'\n\n);{blank}")
+    start = time.perf_counter()
+    assert jmod._reexported_build_paths(stub) == {"dist"}
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize("helper", [False, True])
