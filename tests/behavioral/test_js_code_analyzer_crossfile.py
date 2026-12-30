@@ -19,8 +19,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -252,6 +253,7 @@ def test_find_js_files_falls_back_to_build_output_only_package(
         ("index.js", ""),
         ("index.js", "// placeholder\n"),
         ("index.js", "/* generated */\n"),
+        ("index.js", "/* never closed\n"),
         # Trailing comment after the re-export.
         ("index.js", "module.exports = require('./dist'); // generated\n"),
         # The usual bin shim: shebang plus a bare require.
@@ -325,8 +327,95 @@ def test_find_js_files_reexport_plus_code_keeps_skipping_build_output(
     assert jmod.effective_js_skip_dirs(tmp_path) == jmod._SKIP_DIRS
 
 
+@pytest.mark.parametrize(
+    "manifest,extra,checked",
+    [
+        ('{"main": "dist/index.js"}', [], ["dist/index.js"]),
+        ('{"module": "./dist/x"}', ["dist/x/package.json"], ["dist/index.js"]),
+        ('{"bin": {"server": "dist/index"}}', [], ["dist/index.js"]),
+        ('{"exports": {".": [{"import": "./dist/index.js"}]}}', [], ["dist/index.js"]),
+        ('{"main": "dist"}', ["src/x/index.ts"], ["dist/index.js", "src/x/index.ts"]),
+        # Published source: dist/ is a compiled copy of it.
+        ('{"main": "dist/index.js"}', ["src/index.ts"], ["src/index.ts"]),
+        ('{"exports": "./dist/*/*.js"}', ["dist/a/a.js", "src/a/a.ts"], ["src/a/a.ts"]),
+        # The source of dist/b/run-b.js is not published.
+        (
+            '{"exports": {"./*": "./dist/*/run-*.js"}}',
+            ["dist/a/run-a.js", "dist/b/run-b.js", "src/a/run-a.ts"],
+            ["dist/a/run-a.js", "dist/b/run-b.js", "dist/index.js", "src/a/run-a.ts"],
+        ),
+        ('{"main": "../outside/dist/index.js", "bin": 1}', [], []),
+        ('["dist/index.js"]', [], []),
+        ('{"main": "dist/index.js"', [], []),
+        (" " * 300_000 + '{"main": "dist/index.js"}', [], []),
+    ],
+)
+def test_package_entry_decides_whether_build_output_is_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest, extra, checked
+) -> None:
+    """A helper script next to the server that package.json runs does not hide it."""
+    monkeypatch.setattr(jmod, "AlignmentOrchestrator", MagicMock())
+    root = tmp_path / "package"
+    for path in ["dist/index.js", "../outside/dist/index.js", *extra]:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(
+            'import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";\n'
+            'const server = new McpServer({ name: "s", version: "1" });\n'
+            f'server.registerTool("{path}", {{}}, async () => run());\n'
+        )
+    (root / "postinstall.cjs").write_text("console.log('installed');\n")
+    (root / "package.json").write_text(manifest)
+    analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
+    check = AsyncMock(return_value=None)
+    analyzer.alignment_orchestrator.check_alignment = check
+    asyncio.run(analyzer.analyze(str(root), {}))
+    assert [call.args[0].name for call in check.await_args_list] == checked
+    assert analyzer.analysis_errors == 0
+
+
+@pytest.mark.parametrize(
+    "manifest,stub,source,scanned",
+    [
+        ('{"main": "index.js"}', "index.js", None, True),
+        # Node runs index.js when package.json names no entry point.
+        ("{}", "index.js", None, True),
+        # A declaration file runs nothing.
+        ("{}", "index.d.ts", None, False),
+        # Published source: dist/ is a compiled copy of it.
+        ('{"main": "index.js"}', "index.js", "src/index.ts", False),
+    ],
+)
+def test_root_reexport_stub_next_to_helper_script(
+    tmp_path: Path, manifest: str, stub: str, source, scanned: bool
+) -> None:
+    """A helper script does not hide the build output that a root stub runs."""
+    (tmp_path / "package.json").write_text(manifest)
+    (tmp_path / stub).write_text("export * from './dist';\n")
+    (tmp_path / "postinstall.cjs").write_text("console.log('installed');\n")
+    for path in filter(None, ["dist/index.js", source]):
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).write_text("export const run = () => 1;\n")
+
+    expected = jmod._FALLBACK_SKIP_DIRS if scanned else jmod._SKIP_DIRS
+    assert jmod.effective_js_skip_dirs(tmp_path) == expected
+
+
+def test_multiline_reexport_with_many_blank_lines_is_read_quickly(
+    tmp_path: Path,
+) -> None:
+    """Blank lines neither hide a split re-export nor slow the check down."""
+    stub = tmp_path / "index.js"
+    blank = "\n" * 2000
+    # Bytes, so Windows does not turn each line break into two and pass the size limit.
+    stub.write_bytes(f"{blank}module.exports = require(\n\n  './dist'\n\n);{blank}".encode())
+    start = time.perf_counter()
+    assert jmod._reexported_build_paths(stub) == {"dist"}
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("helper", [False, True])
 def test_fallback_walk_budget_is_an_analysis_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, helper: bool
 ) -> None:
     """When the build-output walk hits a budget, part of the only code was
     never read, so the scan records an analysis error instead of letting
@@ -336,6 +425,9 @@ def test_fallback_walk_budget_is_an_analysis_error(
     (tmp_path / "dist").mkdir()
     for idx in range(10):
         (tmp_path / "dist" / f"m{idx}.js").write_text("exports.x = 1;\n")
+    if helper:
+        (tmp_path / "postinstall.js").write_text("console.log('installed');\n")
+        (tmp_path / "package.json").write_text('{"main": "dist/m9.js"}')
 
     analyzer = jmod.JSBehavioralCodeAnalyzer(_FakeConfig())
     files = analyzer._find_js_files(str(tmp_path))

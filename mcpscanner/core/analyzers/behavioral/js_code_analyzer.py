@@ -33,15 +33,18 @@ not as "clean".
 
 from __future__ import annotations
 
+import json
 import os
+import posixpath
 import re
+from itertools import dropwhile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from ....config.config import Config
 from ....config.constants import MCPScannerConstants
 from ....threats.threats import ThreatMapping
-from ....utils.path_safety import filter_safe_paths, safe_resolve_root
+from ....utils.path_safety import filter_safe_paths, is_within_root, safe_resolve_root
 from ...static_analysis.interprocedural.treesitter_call_graph import (
     TreeSitterCallGraphAnalyzer,
 )
@@ -70,6 +73,9 @@ _SKIP_DIRS = frozenset(
 _BUILD_OUTPUT_DIRS = frozenset({"dist", "build", "out"})
 _FALLBACK_SKIP_DIRS = _SKIP_DIRS - _BUILD_OUTPUT_DIRS
 
+_COMPILED_DIRS = _BUILD_OUTPUT_DIRS | {"esm", "es", "cjs", "commonjs"}
+_PACKAGE_JSON_MAX_BYTES = 256 * 1024
+
 
 # TypeScript declaration files describe an API; they hold no runtime code.
 _JS_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
@@ -88,7 +94,10 @@ _REEXPORT_STUB_LINE = re.compile(
     rf"""|import\s+{_BUILD_DIR_SPEC};?"""
     r""")$"""
 )
-_JS_COMMENTS = re.compile(r"/\*.*?\*/|^\s*//[^\n]*", re.DOTALL | re.MULTILINE)
+# An unclosed ``/*`` runs to the end of the file, so the rest is read once.
+_JS_COMMENTS = re.compile(
+    r"/\*.*?(?:\*/|\Z)|^[^\S\n]*//[^\n]*", re.DOTALL | re.MULTILINE
+)
 # A ``// comment`` after a statement that ends in ``;``, ``)`` or a quote,
 # e.g. ``module.exports = require('./dist'); // generated``.
 _JS_TRAILING_COMMENT = re.compile(r"""(?<=[;)"'])\s*//[^\n]*$""", re.MULTILINE)
@@ -96,27 +105,30 @@ _JS_SHEBANG = re.compile(r"\A#![^\n]*")
 # Line breaks inside a statement's parentheses or braces, so that
 # ``require(\n  "./dist"\n)`` is matched as one statement.
 _JS_OPEN_BREAK = re.compile(r"([({,])\s*\n\s*")
-_JS_CLOSE_BREAK = re.compile(r"\s*\n\s*([)}])")
+# Starts only at the first character of a whitespace run and splits it at its first
+# line break, so that a long run of blank lines is read once.
+_JS_CLOSE_BREAK = re.compile(r"(?<!\s)[^\S\n]*\n\s*([)}])")
 
 
 def _is_declaration_file(path: Path) -> bool:
     return path.name.lower().endswith(_JS_DECLARATION_SUFFIXES)
 
 
-def _is_build_reexport_stub(path: Path) -> bool:
-    """True for a small entry file that only re-exports build output, such
-    as a root ``index.js`` containing ``module.exports = require('./dist')``
-    or a bin shim ``#!/usr/bin/env node`` + ``require("./dist/cli.js")``.
+def _reexported_build_paths(path: Path) -> Optional[Set[str]]:
+    """Return the build output paths that a small entry file forwards to, or
+    ``None`` when the file does anything else. Examples are a root ``index.js``
+    containing ``module.exports = require('./dist')`` or a bin shim
+    ``#!/usr/bin/env node`` + ``require("./dist/cli.js")``.
 
-    An empty or comment-only file holds no code either, so it counts as a
-    stub and does not keep build output from being scanned.
+    An empty or comment-only file holds no code either, so it gives an empty
+    set and does not keep build output from being scanned.
     """
     try:
         if path.stat().st_size > _REEXPORT_STUB_MAX_BYTES:
-            return False
+            return None
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
+        return None
     code = _JS_COMMENTS.sub("", _JS_SHEBANG.sub("", text))
     code = _JS_TRAILING_COMMENT.sub("", code)
     code = _JS_CLOSE_BREAK.sub(r"\1", _JS_OPEN_BREAK.sub(r"\1", code))
@@ -126,7 +138,14 @@ def _is_build_reexport_stub(path: Path) -> bool:
         for statement in line.split(";")
         if statement.strip()
     ]
-    return all(_REEXPORT_STUB_LINE.match(statement) for statement in statements)
+    if not all(_REEXPORT_STUB_LINE.match(statement) for statement in statements):
+        return None
+    specs = re.findall(_BUILD_DIR_SPEC, "\n".join(statements))
+    return {posixpath.normpath(spec[1:-1]) for spec in specs}
+
+
+def _is_build_reexport_stub(path: Path) -> bool:
+    return _reexported_build_paths(path) is not None
 
 
 def _is_primary_js_source(path: Path) -> bool:
@@ -185,13 +204,85 @@ def _walk_js_sources(
     return sorted(out), None, examined
 
 
-def _needs_build_output_fallback(files: List[str], budget_hit: Optional[str]) -> bool:
-    """Scan build output only when the first walk completed and found no
+def _build_output_targets(root: Path) -> Set[str]:
+    """Return the build output paths that ``package.json`` runs or exports. The
+    package controls this file, so an unreadable or malformed one gives none."""
+    path = root / "package.json"
+    try:
+        if (
+            not is_within_root(path, safe_resolve_root(root))
+            or path.stat().st_size > _PACKAGE_JSON_MAX_BYTES
+        ):
+            return set()
+        manifest = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+        pending = [manifest.get(key) for key in ("main", "module", "bin", "exports")]
+    except (AttributeError, OSError, RecursionError, ValueError):
+        return set()
+    targets: Set[str] = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (dict, list)):
+            pending.extend(value.values() if isinstance(value, dict) else value)
+        elif isinstance(value, str) and _BUILD_OUTPUT_DIRS & set(value.split("/")):
+            targets.add(posixpath.normpath(value))
+    return targets
+
+
+def _source_key(path: Path) -> Tuple[str, ...]:
+    """Drop the leading compiled directories and then a leading ``src``, so that
+    ``dist/esm/tools/run.js`` and ``src/tools/run.ts`` share a key."""
+    dirs = list(dropwhile(_COMPILED_DIRS.__contains__, path.parent.parts))
+    return (*(dirs[1:] if dirs[:1] == ["src"] else dirs), path.stem)
+
+
+def _runs_unpublished_source(root: Path, files: List[str]) -> bool:
+    """Whether ``package.json`` or a root re-export stub (``index.js`` with
+    ``require('./dist')``) runs build output whose source is not among ``files``.
+    Any code in ``files`` is then something else, such as a ``postinstall.cjs``
+    or ``eslint.config.mjs`` published next to ``dist/``."""
+    targets = _build_output_targets(root)
+    for f in files:
+        if Path(f).parent == root and not _is_declaration_file(Path(f)):
+            targets |= _reexported_build_paths(Path(f)) or set()
+    if not targets:
+        return False
+    sources = {
+        _source_key(Path(f).relative_to(root))
+        for f in files
+        if _is_primary_js_source(Path(f))
+    }
+    scannable, budget_hit, _ = _walk_js_sources(root, _FALLBACK_SKIP_DIRS)
+    compiled = {
+        path.as_posix(): _source_key(path)
+        for path in (Path(f).relative_to(root) for f in scannable)
+        if not _is_declaration_file(path)
+    }
+    for target in targets:
+        # ``exports`` may hold patterns. Every ``*`` stands for the same text.
+        stars, at = target.count("*"), target.find("*")
+        names = [target, f"{target}.js", f"{target}/index.js"]
+        if stars:
+            ends = {n: at + (len(n) - len(target)) // stars + 1 for n in compiled}
+            names = [n for n, e in ends.items() if target.replace("*", n[at:e]) == n]
+        keys = {compiled[name] for name in names if name in compiled}
+        # Scan when unsure: the walk was cut short, or a directory has a manifest.
+        partial = budget_hit and (stars or not keys)
+        if keys - sources or partial or os.path.isfile(root / target / "package.json"):
+            return True
+    return False
+
+
+def _needs_build_output_fallback(
+    root: Path, files: List[str], budget_hit: Optional[str]
+) -> bool:
+    """Scan build output when the first walk completed and either found no
     JS/TS file with code of its own (only declarations or re-export stubs,
-    or nothing at all). A walk cut short by a budget never falls back."""
+    or nothing at all), or found only code other than what the package runs.
+    A walk cut short by a budget never falls back."""
     if budget_hit is not None:
         return False
-    return not any(_is_primary_js_source(Path(f)) for f in files)
+    has_source = any(_is_primary_js_source(Path(f)) for f in files)
+    return not has_source or _runs_unpublished_source(root, files)
 
 
 def effective_js_skip_dirs(source_root: Union[str, Path]) -> frozenset:
@@ -204,7 +295,7 @@ def effective_js_skip_dirs(source_root: Union[str, Path]) -> frozenset:
     the analyzer reads.
     """
     files, budget_hit, _ = _walk_js_sources(Path(source_root), _SKIP_DIRS)
-    if _needs_build_output_fallback(files, budget_hit):
+    if _needs_build_output_fallback(Path(source_root), files, budget_hit):
         return _FALLBACK_SKIP_DIRS
     return _SKIP_DIRS
 
@@ -379,9 +470,9 @@ class JSBehavioralCodeAnalyzer(BaseAnalyzer):
         the partial flag records that not all of it was analysed.
         """
         files, budget_hit = self._walk_js_files(directory, _SKIP_DIRS)
-        if _needs_build_output_fallback(files, budget_hit):
-            # Nothing outside build output holds code of its own: likely a
-            # published package that ships only compiled JS (e.g.
+        if _needs_build_output_fallback(Path(directory), files, budget_hit):
+            # Nothing outside build output is the code the package runs: likely
+            # a published package that ships only compiled JS (e.g.
             # ``dist/index.js``, maybe next to a root ``index.d.ts`` or a
             # one-line re-export). Analyse that instead of returning an
             # empty or declaration-only, "clean" result.

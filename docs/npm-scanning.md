@@ -176,5 +176,5 @@ The contract is identical between Docker and SDK modes.
 ## Known Limitations
 
 - Low-level handlers registered via `server.setRequestHandler(CallToolRequestSchema, …)` are not extracted per-tool — the scanner would have to follow conditional dispatch inside the handler. Refactor to the high-level SDK (`server.tool(...)`) for coverage.
-- Vendored copies of dependencies (any `node_modules/` directory inside the tarball, plus `dist/`, `build/`, `out/`, `coverage/`) are skipped.
+- Vendored copies of dependencies (any `node_modules/` directory inside the tarball, plus `coverage/`) are skipped. Build output (`dist/`, `build/`, `out/`) is skipped when the package also ships its source. It is scanned when no source is published, or when `package.json` or a root file that only re-exports build output points to an entry there whose source is not published.
 - Static dataflow / cross-file taint analysis is not yet implemented for JS in this release. The LLM relies on the same lexical evidence the Python pipeline collects, but without the precise per-parameter flows.
