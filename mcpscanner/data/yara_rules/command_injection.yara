@@ -38,7 +38,12 @@ rule command_injection{
         $reverse_shells = /(\b(bash\s+-i|sh\s+-i|nc\s+-e|socat.*exec)\b|(^|[^A-Za-z0-9._-])\/dev\/tcp\/)/i
 
         // Windows commands
-        $windows_cmds = /\b(cmd\s*\/[ck]|powershell|net\s+user|reg\s+|wmic|rundll32\b)/i
+        $windows_cmds = /\b(cmd\s*\/[ck]|net\s+user|reg\s+|wmic|rundll32\b)/i
+
+        // PowerShell being run. The name alone is also a language name, so it
+        // must be followed by a switch, a variable, a script block or a cmdlet
+        // that downloads or runs code. "encoded PowerShell" is matched as well.
+        $powershell_cmds = /\b(encoded\s+powershell\b|powershell(\.exe)?["']?\s+["']?([&(]\s*)*(-[a-z]|\/(c|command|e|ec|enc|encodedcommand|ep|executionpolicy|f|file|nop|noprofile|w|windowstyle)\b|\$[a-z(]|\{|(iex|iwr|irm)\b|(invoke|start)-[a-z]|(new|set)-(object|executionpolicy)\b))/i
 
     condition:
 
@@ -61,5 +66,8 @@ rule command_injection{
         $reverse_shells or
 
         // Windows commands
-        $windows_cmds
+        $windows_cmds or
+
+        // PowerShell invocations
+        $powershell_cmds
 }
