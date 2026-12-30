@@ -406,7 +406,8 @@ def test_multiline_reexport_with_many_blank_lines_is_read_quickly(
     """Blank lines neither hide a split re-export nor slow the check down."""
     stub = tmp_path / "index.js"
     blank = "\n" * 2000
-    stub.write_text(f"{blank}module.exports = require(\n\n  './dist'\n\n);{blank}")
+    # Bytes, so Windows does not turn each line break into two and pass the size limit.
+    stub.write_bytes(f"{blank}module.exports = require(\n\n  './dist'\n\n);{blank}".encode())
     start = time.perf_counter()
     assert jmod._reexported_build_paths(stub) == {"dist"}
     assert time.perf_counter() - start < 1
