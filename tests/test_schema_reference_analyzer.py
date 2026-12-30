@@ -40,6 +40,7 @@ from mcpscanner.cli import main as cli_main
         ("http://localhost.example.org/schema", "external-network", "MEDIUM"),
         ("http://127.0.0.1.example.org/schema", "external-network", "MEDIUM"),
         ("http://1.1.1.1/schema", "external-network", "MEDIUM"),
+        (f"http://{'1' * 4301}/schema", "external-network", "MEDIUM"),
         ("file:///etc/passwd", "local-file", "HIGH"),
     ],
 )
