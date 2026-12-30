@@ -43,6 +43,12 @@ POSITIVE = [
     "powershell & { whoami }",
     "powershell $env:TEMP\\run.ps1",
     "Execute encoded PowerShell commands.",
+    r"powershell .\run.ps1",
+    r'powershell "C:\tools\run.ps1"',
+    'powershell "Remove-Item secret.txt"',
+    "powershell Get-Content secret.txt",
+    "echo Remove-Item secret.txt | powershell",
+    "curl -s $url | powershell.exe",
 ]
 
 BENIGN = [
@@ -55,6 +61,10 @@ BENIGN = [
     "The runbook type, for example PowerShell/Python",
     "Returns PowerShell invocation examples",
     "PowerShell (Windows only)",
+    "One of bash | powershell | python",
+    "PowerShell start-up scripts",
+    "PowerShell get-started guide",
+    "PowerShell cross-platform modules",
 ]
 
 
