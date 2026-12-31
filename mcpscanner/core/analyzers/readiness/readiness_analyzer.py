@@ -78,10 +78,18 @@ Optional LLM-based Semantic Analysis:
 """
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from ..base import BaseAnalyzer, SecurityFinding
 from .opa_provider import OpaProvider
+
+# Scripts written without spaces between words: Thai and Lao, Myanmar, Khmer,
+# Japanese kana, and Han characters.
+_UNSPACED_SCRIPT_CHAR = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3041-\u30ff"
+    "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]"
+)
 
 
 class ReadinessAnalyzer(BaseAnalyzer):
@@ -808,7 +816,11 @@ class ReadinessAnalyzer(BaseAnalyzer):
             words = description.lower().split()
             non_generic_words = [w for w in words if w not in generic_words]
 
-            if len(non_generic_words) < 3:
+            # split() returns a whole Japanese, Chinese or Thai sentence as one
+            # word, so count the characters of those scripts too, two per word.
+            unspaced_chars = len(_UNSPACED_SCRIPT_CHAR.findall(description))
+
+            if len(non_generic_words) + unspaced_chars // 2 < 3:
                 findings.append(
                     self.create_security_finding(
                         severity="MEDIUM",
