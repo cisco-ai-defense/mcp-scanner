@@ -544,8 +544,11 @@ class TestHEUR009VagueDescription:
         "description",
         [
             "helper utility function tool",
-            # Only two words' worth of Japanese ("tool") next to generic words
+            # Two words' worth of Japanese at most ("tool", "helper")
             "helper utility function ツール",
+            "helper utility function ヘルパー",
+            # Punctuation is not a word
+            "helper utility function ・・・・・・",
         ],
     )
     async def test_generic_only_description_triggers_finding(self, description):

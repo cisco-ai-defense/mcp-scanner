@@ -84,9 +84,11 @@ from typing import Any, Dict, List, Optional
 from ..base import BaseAnalyzer, SecurityFinding
 from .opa_provider import OpaProvider
 
-# Scripts written without spaces between words: Thai and Lao, Myanmar, Khmer,
-# Japanese kana, and Han characters.
-_UNSPACED_SCRIPT_CHAR = re.compile(
+# Letters of scripts written without spaces between words: Thai and Lao, Myanmar,
+# Khmer, Japanese kana, and Han characters. The lookahead leaves out the
+# punctuation, digits and combining marks in those ranges.
+_UNSPACED_SCRIPT_LETTER = re.compile(
+    r"(?=[^\W\d_])"
     "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3041-\u30ff"
     "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]"
 )
@@ -814,13 +816,16 @@ class ReadinessAnalyzer(BaseAnalyzer):
             # Check for generic-only words
             generic_words = ["tool", "utility", "helper", "function", "method"]
             words = description.lower().split()
-            non_generic_words = [w for w in words if w not in generic_words]
-
             # split() returns a whole Japanese, Chinese or Thai sentence as one
-            # word, so count the characters of those scripts too, two per word.
-            unspaced_chars = len(_UNSPACED_SCRIPT_CHAR.findall(description))
+            # word, so count the letters of those scripts instead, two per word.
+            non_generic_words = [
+                w
+                for w in words
+                if w not in generic_words and not _UNSPACED_SCRIPT_LETTER.search(w)
+            ]
+            unspaced_letters = len(_UNSPACED_SCRIPT_LETTER.findall(description))
 
-            if len(non_generic_words) + unspaced_chars // 2 < 3:
+            if len(non_generic_words) + unspaced_letters // 2 < 3:
                 findings.append(
                     self.create_security_finding(
                         severity="MEDIUM",
