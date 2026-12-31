@@ -549,6 +549,8 @@ class TestHEUR009VagueDescription:
             # Two words' worth of Japanese at most ("tool", "helper")
             "helper utility function ツール",
             "helper utility function ヘルパー",
+            "helper utility function ヘルパー1",
+            "helper utility function ヘルパー\u17f0",
             # Punctuation and number symbols are not letters
             "helper utility function ・・・・・・",
             "helper utility function \u17f0\u17f0\u17f0\u17f0\u17f0\u17f0",

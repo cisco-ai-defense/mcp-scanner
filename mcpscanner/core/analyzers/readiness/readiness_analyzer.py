@@ -108,10 +108,14 @@ def _count_specific_words(description: str) -> int:
     for item in description.lower().split():
         letters = len(_UNSPACED_SCRIPT_LETTER.findall(item))
         if letters:
-            others = re.findall(r"[^\W_]+", _UNSPACED_SCRIPT_LETTER.sub(" ", item))
-            count += max(
-                1, letters // 2 + sum(word not in _GENERIC_WORDS for word in others)
-            )
+            others = [
+                word
+                for word in re.findall(
+                    r"[^\W_]+", _UNSPACED_SCRIPT_LETTER.sub(" ", item)
+                )
+                if word not in _GENERIC_WORDS and any(map(str.isalpha, word))
+            ]
+            count += max(1, letters // 2 + len(others))
         elif item not in _GENERIC_WORDS:
             count += 1
     return count
