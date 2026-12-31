@@ -78,10 +78,47 @@ Optional LLM-based Semantic Analysis:
 """
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from ..base import BaseAnalyzer, SecurityFinding
 from .opa_provider import OpaProvider
+
+# Letters of scripts written without spaces between words: Thai and Lao, Myanmar,
+# Khmer, Japanese kana, and Han characters. The lookahead leaves out the
+# punctuation, digits and combining marks in those ranges.
+_UNSPACED_SCRIPT_LETTER = re.compile(
+    r"(?=[^\W\d_])"
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17dd\u3041-\u30ff"
+    "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]"
+)
+
+_GENERIC_WORDS = frozenset({"tool", "utility", "helper", "function", "method"})
+
+
+def _count_specific_words(description: str) -> int:
+    """Count the words of a description that are not generic ones.
+
+    Words are separated by whitespace. Japanese, Chinese and Thai are written
+    without it, so a whole sentence can arrive as one item: count its letters,
+    two per word, plus any other words inside it ("JSONで返す"). Such an item
+    counts as at least one word, like any other.
+    """
+    count = 0
+    for item in description.lower().split():
+        letters = len(_UNSPACED_SCRIPT_LETTER.findall(item))
+        if letters:
+            others = [
+                word
+                for word in re.findall(
+                    r"[^\W_]+", _UNSPACED_SCRIPT_LETTER.sub(" ", item)
+                )
+                if word not in _GENERIC_WORDS and any(map(str.isalpha, word))
+            ]
+            count += max(1, letters // 2 + len(others))
+        elif item not in _GENERIC_WORDS:
+            count += 1
+    return count
 
 
 class ReadinessAnalyzer(BaseAnalyzer):
@@ -804,11 +841,7 @@ class ReadinessAnalyzer(BaseAnalyzer):
             )
         else:
             # Check for generic-only words
-            generic_words = ["tool", "utility", "helper", "function", "method"]
-            words = description.lower().split()
-            non_generic_words = [w for w in words if w not in generic_words]
-
-            if len(non_generic_words) < 3:
+            if _count_specific_words(description) < 3:
                 findings.append(
                     self.create_security_finding(
                         severity="MEDIUM",

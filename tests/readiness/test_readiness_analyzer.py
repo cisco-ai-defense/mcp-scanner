@@ -512,6 +512,67 @@ class TestHEUR009VagueDescription:
         finding = find_finding_by_rule(findings, "HEUR-009")
         assert finding is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            # "Fetches one invoice for the given customer number and returns the
+            # amount, issue date and due date as JSON", in Japanese, Chinese, Thai
+            "指定した顧客番号の請求書を1件取得し、金額・発行日・支払期限をJSONで返します。",
+            "根据客户编号查询一张发票，并以JSON格式返回金额、开具日期和付款期限。",
+            "ดึงใบแจ้งหนี้หนึ่งรายการตามหมายเลขลูกค้าและส่งคืนจำนวนเงินวันที่ออกและวันครบกำหนดชำระเป็นJSON",
+            # "Returns GitHub issues as JSON"
+            "GitHubの issuesを JSONで返す",
+        ],
+        ids=["japanese", "chinese", "thai", "japanese_with_english_words"],
+    )
+    async def test_description_without_spaces_no_finding(self, description):
+        """A sentence in a script without spaces is not one generic word."""
+        analyzer = ReadinessAnalyzer()
+        tool_def = {
+            "name": "get_invoice",
+            "description": description,
+            "timeout": 30000,
+        }
+
+        findings = await analyzer.analyze(
+            json.dumps(tool_def), {"tool_name": "get_invoice"}
+        )
+
+        assert find_finding_by_rule(findings, "HEUR-009") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "helper utility function tool",
+            # Two words' worth of Japanese at most ("tool", "helper")
+            "helper utility function ツール",
+            "helper utility function ヘルパー",
+            "helper utility function ヘルパー1",
+            "helper utility function ヘルパー\u17f0",
+            # Punctuation and number symbols are not letters
+            "helper utility function ・・・・・・",
+            "helper utility function \u17f0\u17f0\u17f0\u17f0\u17f0\u17f0",
+        ],
+    )
+    async def test_generic_only_description_triggers_finding(self, description):
+        """Generic words alone still trigger HEUR-009."""
+        analyzer = ReadinessAnalyzer()
+        tool_def = {
+            "name": "test_tool",
+            "description": description,
+            "timeout": 30000,
+        }
+
+        findings = await analyzer.analyze(
+            json.dumps(tool_def), {"tool_name": "test_tool"}
+        )
+
+        finding = find_finding_by_rule(findings, "HEUR-009")
+        assert finding is not None
+        assert "generic words" in finding.summary
+
 
 class TestHEUR010TooManyCapabilities:
     """Tests for HEUR-010: Too many capabilities."""
