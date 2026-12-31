@@ -43,13 +43,13 @@ rule sql_injection{
     condition:
 
         // SQL injection tautologies
-        ($injection_tautologies and not $common_sql_ops and not $common_context_phrases) or
+        $injection_tautologies or
 
         // Destructive SQL injections
-        ($destructive_injections and not $common_sql_ops and not $common_context_phrases) or
+        $destructive_injections or
 
         // Union-based attacks
-        ($union_based_attacks and not $common_sql_ops and not $common_context_phrases) or
+        $union_based_attacks or
 
         // Time-based blind injection
         ($time_based_injections and not $common_sql_ops and not $common_context_phrases) or
