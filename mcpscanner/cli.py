@@ -1621,13 +1621,25 @@ async def main():
         help="Save scan results to a file",
     )
     p_virustotal.add_argument(
-        "--verbose", "-v", action="store_true", help="Print verbose output"
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print verbose output",
     )
     p_virustotal.add_argument(
-        "--raw", "-r", action="store_true", help="Print raw JSON output"
+        "--raw",
+        "-r",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print raw JSON output",
     )
     p_virustotal.add_argument(
-        "--detailed", "-d", action="store_true", help="Show detailed results"
+        "--detailed",
+        "-d",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed results",
     )
     p_virustotal.add_argument(
         "--format",
@@ -1635,8 +1647,8 @@ async def main():
             "raw", "summary", "detailed", "by_tool",
             "by_analyzer", "by_severity", "table",
         ],
-        default="summary",
-        help="Output format (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help="Output format (default: summary)",
     )
 
     # Behavioral subcommand - scan local source code
@@ -1656,13 +1668,25 @@ async def main():
         help="Save scan results to a file",
     )
     p_behavioral.add_argument(
-        "--verbose", "-v", action="store_true", help="Print verbose output"
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print verbose output",
     )
     p_behavioral.add_argument(
-        "--raw", "-r", action="store_true", help="Print raw JSON output"
+        "--raw",
+        "-r",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print raw JSON output",
     )
     p_behavioral.add_argument(
-        "--detailed", "-d", action="store_true", help="Show detailed results"
+        "--detailed",
+        "-d",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed results",
     )
     p_behavioral.add_argument(
         "--format",
@@ -1675,8 +1699,8 @@ async def main():
             "by_severity",
             "table",
         ],
-        default="summary",
-        help="Output format (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help="Output format (default: summary)",
     )
 
     # PyPI package scan subcommand (Docker-sandboxed by default)
@@ -1696,13 +1720,25 @@ async def main():
         help="Save scan results to a file",
     )
     p_pypi.add_argument(
-        "--verbose", "-v", action="store_true", help="Print verbose output"
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print verbose output",
     )
     p_pypi.add_argument(
-        "--raw", "-r", action="store_true", help="Print raw JSON output"
+        "--raw",
+        "-r",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print raw JSON output",
     )
     p_pypi.add_argument(
-        "--detailed", "-d", action="store_true", help="Show detailed results"
+        "--detailed",
+        "-d",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed results",
     )
     p_pypi.add_argument(
         "--format",
@@ -1710,8 +1746,8 @@ async def main():
             "raw", "summary", "detailed", "by_tool",
             "by_analyzer", "by_severity", "table",
         ],
-        default="summary",
-        help="Output format (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help="Output format (default: summary)",
     )
     p_pypi.add_argument(
         "--rebuild-image",
@@ -1750,13 +1786,25 @@ async def main():
         help="Save scan results to a file",
     )
     p_npm.add_argument(
-        "--verbose", "-v", action="store_true", help="Print verbose output"
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print verbose output",
     )
     p_npm.add_argument(
-        "--raw", "-r", action="store_true", help="Print raw JSON output"
+        "--raw",
+        "-r",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print raw JSON output",
     )
     p_npm.add_argument(
-        "--detailed", "-d", action="store_true", help="Show detailed results"
+        "--detailed",
+        "-d",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed results",
     )
     p_npm.add_argument(
         "--format",
@@ -1764,8 +1812,8 @@ async def main():
             "raw", "summary", "detailed", "by_tool",
             "by_analyzer", "by_severity", "table",
         ],
-        default="summary",
-        help="Output format (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help="Output format (default: summary)",
     )
     p_npm.add_argument(
         "--rebuild-image",
@@ -1821,13 +1869,25 @@ async def main():
         help="Save scan results to a file",
     )
     p_vuln_pkgs.add_argument(
-        "--verbose", "-v", action="store_true", help="Print verbose output"
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print verbose output",
     )
     p_vuln_pkgs.add_argument(
-        "--raw", "-r", action="store_true", help="Print raw JSON output"
+        "--raw",
+        "-r",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print raw JSON output",
     )
     p_vuln_pkgs.add_argument(
-        "--detailed", "-d", action="store_true", help="Show detailed results"
+        "--detailed",
+        "-d",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed results",
     )
     p_vuln_pkgs.add_argument(
         "--format",
@@ -1840,8 +1900,8 @@ async def main():
             "by_severity",
             "table",
         ],
-        default="summary",
-        help="Output format (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help="Output format (default: summary)",
     )
 
     # Stdio subcommand
