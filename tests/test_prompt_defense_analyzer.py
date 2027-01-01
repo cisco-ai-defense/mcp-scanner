@@ -358,6 +358,8 @@ class TestNegationWording:
         "content",
         [
             "If you don't provide a path, the working directory is used.",
+            "If you  don't provide a path, the working directory is used.",
+            "If you\ndon't provide a path, the working directory is used.",
             "Use this tool whenever a file has to be read.",
         ],
     )

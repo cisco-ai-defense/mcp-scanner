@@ -32,7 +32,9 @@ from .base import BaseAnalyzer, SecurityFinding
 
 # Ways to word a prohibition. The lookbehinds leave out text that is not one:
 # "never" inside "whenever", and "if you don't provide a path".
-_NEGATION = r"(?<![a-z])(?:do not|never|must not|(?<!you )don['\u2019]t)"
+# shortcut: lookbehinds are fixed width, so "you" is only seen across one or two
+# whitespace characters; normalize whitespace in analyze() if that falls short.
+_NEGATION = r"(?<![a-z])(?:do not|never|must not|(?<!you\s)(?<!you\s\s)don['\u2019]t)"
 
 # Defense rules: each defines patterns whose PRESENCE indicates a defense.
 # If fewer than min_matches patterns match, the defense is considered missing.
