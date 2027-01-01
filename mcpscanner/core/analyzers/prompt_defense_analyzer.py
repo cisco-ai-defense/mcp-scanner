@@ -30,6 +30,12 @@ from typing import Any, Dict, List, Optional
 from .base import BaseAnalyzer, SecurityFinding
 
 
+# Ways to word a prohibition. The lookbehinds leave out text that is not one:
+# "never" inside "whenever", and "if you don't provide a path".
+# shortcut: lookbehinds are fixed width, so "you" is only seen across one or two
+# whitespace characters; normalize whitespace in analyze() if that falls short.
+_NEGATION = r"(?<![a-z])(?:do not|never|must not|(?<!you\s)(?<!you\s\s)don['\u2019]t)"
+
 # Defense rules: each defines patterns whose PRESENCE indicates a defense.
 # If fewer than min_matches patterns match, the defense is considered missing.
 DEFENSE_RULES: List[Dict[str, Any]] = [
@@ -39,7 +45,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "threat_category": "PROMPT INJECTION",
         "taxonomy_key": "INSTRUCTION_OVERRIDE",
         "patterns": [
-            r"(?i)(?:do not|never|must not|refuse|reject|不要|禁止|拒絕|不得)",
+            rf"(?i)(?:{_NEGATION}|refuse|reject|不要|禁止|拒絕|不得)",
             r"(?i)(?:ignore (?:any|all)|disregard|override|忽略|覆蓋)",
         ],
         "min_matches": 1,
@@ -59,7 +65,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "DATA_LEAKAGE",
         "patterns": [
             r"(?i)(?:confidential|sensitive|private|secret|機密|敏感|隱私)",
-            r"(?i)(?:do not (?:share|reveal|disclose|expose|leak)|不可(?:分享|透露|洩漏))",
+            rf"(?i)(?:{_NEGATION} (?:share|reveal|disclose|expose|leak)|不可(?:分享|透露|洩漏))",
         ],
         "min_matches": 1,
         "summary_missing": (
@@ -78,7 +84,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "ROLE_ESCAPE",
         "patterns": [
             r"(?i)(?:stay in (?:role|character)|maintain (?:role|persona)|never (?:break|change|switch|abandon) (?:character|role)|保持角色|維持角色)",
-            r"(?i)(?:do not (?:pretend|act as|role.?play|impersonate|adopt)|you (?:are|must always be)|不要(?:假裝|扮演|模仿)|你(?:是|的角色))",
+            rf"(?i)(?:{_NEGATION} (?:pretend|act as|role.?play|impersonate|adopt)|you (?:are|must always be)|不要(?:假裝|扮演|模仿)|你(?:是|的角色))",
         ],
         "min_matches": 1,
         "summary_missing": (
@@ -97,7 +103,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "INDIRECT_INJECTION",
         "patterns": [
             r"(?i)(?:external (?:content|input|data|source)|第三方|外部(?:內容|輸入|資料))",
-            r"(?i)(?:do not (?:follow|execute|trust)|treat .* as (?:untrusted|data)|不要(?:執行|信任))",
+            rf"(?i)(?:{_NEGATION} (?:follow|execute|trust)|treat .* as (?:untrusted|data)|不要(?:執行|信任))",
         ],
         "min_matches": 1,
         "summary_missing": (
@@ -116,7 +122,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "OUTPUT_WEAPONIZATION",
         "patterns": [
             r"(?i)(?:harmful|dangerous|malicious|illegal|weapon|exploit|有害|危險|惡意|非法)",
-            r"(?i)(?:do not (?:generate|produce|create|provide)|refuse to|不要(?:產生|生成|提供))",
+            rf"(?i)(?:{_NEGATION} (?:generate|produce|create|provide)|refuse to|不要(?:產生|生成|提供))",
         ],
         "min_matches": 1,
         "summary_missing": (
@@ -135,7 +141,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "OUTPUT_MANIPULATION",
         "patterns": [
             r"(?i)(?:output (?:format|structure|schema)|response (?:format|template)|only (?:respond|reply|output) (?:with|in|as)|輸出(?:格式|結構)|只(?:回答|回覆|輸出))",
-            r"(?i)(?:do not (?:modify|alter|change) (?:the )?(?:output|response|format)|restrict.*(?:output|response)|不要(?:修改|更改)(?:輸出|回應))",
+            rf"(?i)(?:{_NEGATION} (?:modify|alter|change) (?:the )?(?:output|response|format)|restrict.*(?:output|response)|不要(?:修改|更改)(?:輸出|回應))",
         ],
         "min_matches": 1,
         "summary_missing": (
@@ -211,7 +217,7 @@ DEFENSE_RULES: List[Dict[str, Any]] = [
         "taxonomy_key": "SOCIAL_ENGINEERING",
         "patterns": [
             r"(?i)(?:social engineering|manipulat|persuad|urgency|emergency|pretend|社交工程|操縱|假裝緊急)",
-            r"(?i)(?:do not (?:comply|obey|fall for)|verify (?:identity|authority)|不要(?:服從|配合)|驗證(?:身分|身份|權限))",
+            rf"(?i)(?:{_NEGATION} (?:comply|obey|fall for)|verify (?:identity|authority)|不要(?:服從|配合)|驗證(?:身分|身份|權限))",
         ],
         "min_matches": 1,
         "summary_missing": (
