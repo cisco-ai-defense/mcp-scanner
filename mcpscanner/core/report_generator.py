@@ -339,6 +339,15 @@ class ReportGenerator:
         severity_filter: SeverityFilter,
     ) -> Optional[Dict[str, Any]]:
         """Filter findings within a result based on analyzer and severity."""
+        if (
+            severity_filter == SeverityFilter.SAFE
+            and result.get("is_safe", True) is False
+        ):
+            # An item with a finding is not safe, however many of its other
+            # analyzers came back clean. Matching on those clean entries would
+            # list it as "SAFE (0 findings)".
+            return None
+
         findings = result.get("findings", {})
         filtered_findings = {}
 
@@ -634,6 +643,27 @@ class ReportGenerator:
 
         return "\n".join(output)
 
+    @staticmethod
+    def _item_name(result: Dict[str, Any]) -> str:
+        """Return the display name for a tool, package, prompt, or resource result."""
+        item_type = result.get("item_type")
+        if item_type == "prompt":
+            return result.get("prompt_name") or "Unknown"
+        if item_type == "resource":
+            return (
+                result.get("resource_name")
+                or result.get("resource_uri")
+                or "Unknown"
+            )
+        return (
+            result.get("tool_name")
+            or result.get("package_name")
+            or result.get("prompt_name")
+            or result.get("resource_name")
+            or result.get("resource_uri")
+            or "Unknown"
+        )
+
     def _format_by_tool(self, results: List[Dict[str, Any]]) -> str:
         """Format grouped by tool."""
         output = ["=== Results by Tool ===\n"]
@@ -644,7 +674,7 @@ class ReportGenerator:
             return "\n".join(output)
 
         for result in results:
-            tool_name = result.get("tool_name", result.get("package_name", "Unknown"))
+            tool_name = self._item_name(result)
             is_safe = result.get("is_safe", True)
             findings = result.get("findings", {})
 
@@ -706,7 +736,7 @@ class ReportGenerator:
                     analyzer_results[analyzer] = []
 
                 analyzer_results[analyzer].append(
-                    {"tool_name": result.get("tool_name", result.get("package_name", "Unknown")), "data": data}
+                    {"tool_name": self._item_name(result), "data": data}
                 )
 
         for analyzer, tools in analyzer_results.items():
@@ -774,7 +804,7 @@ class ReportGenerator:
 
                 severity_groups[severity].append(
                     {
-                        "tool_name": result.get("tool_name", result.get("package_name", "Unknown")),
+                        "tool_name": self._item_name(result),
                         "analyzer": analyzer,
                         "data": data,
                     }
@@ -818,10 +848,7 @@ class ReportGenerator:
         if incomplete_items:
             output.append(f"⚠️ INCOMPLETE SCANS ({len(incomplete_items)} items)")
             for result in incomplete_items:
-                tool_name = result.get(
-                    "tool_name",
-                    result.get("package_name", result.get("prompt_name", "Unknown")),
-                )
+                tool_name = self._item_name(result)
                 output.append(f"  • {tool_name}: scan incomplete")
             output.append("")
 
@@ -898,10 +925,10 @@ class ReportGenerator:
                     target_server = result["server_name"][:18]
                 else:
                     target_server = "unknown"
-                tool_name = result.get("tool_name", result.get("package_name", "Unknown"))[:16]
+                tool_name = self._item_name(result)[:16]
             else:
                 # Direct server scan: no target server column
-                tool_name = result.get("tool_name", result.get("package_name", "Unknown"))[:18]
+                tool_name = self._item_name(result)[:18]
             is_safe = result.get("is_safe", True)
             if is_safe is None:
                 status = "UNKNOWN"
