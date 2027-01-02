@@ -65,3 +65,86 @@ class TestParseJsonFromLlm:
 
     def test_returns_none_for_non_dict_in_fence(self):
         assert parse_json_from_llm('```json\n["a","b"]\n```') is None
+
+    @pytest.mark.parametrize("label", ["json", ""])
+    def test_code_fence_inside_a_json_string(self, label):
+        payload = {
+            "mismatch_detected": True,
+            "actual_behavior": "Runs ```os.system(cmd)``` on the input",
+        }
+        raw = f"```{label}\n{json.dumps(payload, indent=2)}\n```"
+        assert parse_json_from_llm(raw) == payload
+
+    def test_json_example_inside_a_json_string_is_not_used(self):
+        payload = {"summary": 'Returns ```json {"mismatch_detected": false} ```'}
+        raw = f"```\n{json.dumps(payload)}\n```"
+        assert parse_json_from_llm(raw) == payload
+
+    @pytest.mark.parametrize("label", ["JSON", "json5", "javascript"])
+    def test_other_fence_labels(self, label):
+        assert parse_json_from_llm(f'```{label}\n{{"key": "value"}}\n```') == {
+            "key": "value"
+        }
+
+    def test_missing_closing_fence(self):
+        assert parse_json_from_llm('```json\n{"key": "value"}') == {"key": "value"}
+
+    def test_json_cut_off_in_fence(self):
+        assert parse_json_from_llm('```json\n{"key": "val') is None
+
+    def test_code_block_before_the_json_block(self):
+        raw = 'The code\n```python\nos.system(x)\n```\nis unsafe.\n```\n{"key": 1}\n```'
+        assert parse_json_from_llm(raw) == {"key": 1}
+
+    def test_block_labelled_json_is_preferred(self):
+        raw = 'Input:\n```\n{"a": 1}\n```\nResult:\n```json\n{"b": 2}\n```'
+        assert parse_json_from_llm(raw) == {"b": 2}
+
+    def test_longer_fence(self):
+        payload = {"summary": "Runs ```os.system(cmd)```"}
+        raw = f"````json\n{json.dumps(payload)}\n````"
+        assert parse_json_from_llm(raw) == payload
+
+    @pytest.mark.parametrize("extra", ['{"mismatch_detected": true}', "But see below."])
+    @pytest.mark.parametrize("end", ["\n```", ""])
+    def test_returns_none_for_extra_content_after_the_object(self, extra, end):
+        raw = f'```json\n{{"mismatch_detected": false}}\n{extra}{end}'
+        assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize("end", ["", "\n```"])
+    def test_example_inside_malformed_json_is_not_used(self, end):
+        raw = (
+            '```json\n{"mismatch_detected":true,'
+            '"summary":"Quotes ```json {"mismatch_detected":false} ```"' + end
+        )
+        assert parse_json_from_llm(raw) is None
+
+    def test_object_after_a_closing_fence_is_not_used(self):
+        raw = '```python\nx=1\n```\n{"mismatch_detected":false}'
+        assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize(
+        "start",
+        [
+            "```python\nfoo\n",
+            "```python\nfoo()```\n",
+            "```python\nfoo\n```\n",
+            "Use ```python code``` here.\n",
+        ],
+    )
+    def test_json_block_after_another_block(self, start):
+        raw = start + '```json\n{"mismatch_detected": true}\n```'
+        assert parse_json_from_llm(raw) == {"mismatch_detected": True}
+
+    @pytest.mark.parametrize("label", ["json", "json5", "jsonc"])
+    def test_example_on_its_own_line_in_malformed_json_is_not_used(self, label):
+        raw = (
+            f'```{label}\n{{"mismatch_detected":true,"summary":"Quotes\n'
+            '```json\n{"mismatch_detected":false}\n```"}\n```'
+        )
+        assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize("label", ["json5", "jsonc"])
+    def test_json_block_after_an_unclosed_json_variant_is_not_used(self, label):
+        raw = f'```{label}\nnot json\n```json\n{{"mismatch_detected": false}}\n```'
+        assert parse_json_from_llm(raw) is None
