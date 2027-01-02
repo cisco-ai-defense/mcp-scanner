@@ -219,7 +219,17 @@ async def test_top_level_detailed_preserved_before_subcommand(
         subcommand, tmp_path, capsys, after_flags=[flag]
     )
 
+    expected_target = {
+        "virustotal": f"virustotal:{tmp_path / 'sample.txt'}",
+        "behavioral": f"behavioral:{tmp_path / 'sample.txt'}",
+        "pypi-scan": "pypi:flask",
+        "npm-scan": "npm:example-pkg",
+        "vulnerable-package": f"vulnerable-package:{tmp_path / 'sample.txt'}",
+    }[subcommand]
+
     assert "=== MCP Scanner Results Summary ===" not in out_before
+    assert "https://mcp.deepwiki.com/mcp" not in out_before
+    assert expected_target in out_before.replace("\n", "")
     assert out_before == out_after
 
 
