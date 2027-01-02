@@ -76,8 +76,9 @@ def _extract_json_from_markdown(response: str) -> Optional[Dict[str, Any]]:
         if closing is None:
             # Not a single JSON value: go on from the line that closes the block,
             # so that nothing inside it is taken for the verdict. Unless the
-            # block is labelled ``json``, a labelled fence starts a new block.
-            opening = "" if label.lower() == "json" else r"(?=\w)|"
+            # block is labelled as JSON (``json``, ``json5``, ``jsonc``), a
+            # labelled fence starts a new block.
+            opening = "" if label.lower().startswith("json") else r"(?=\w)|"
             next_line = re.compile(
                 rf"^[ \t]*{ticks}`*(?!`)(?:{opening}[ \t]*\r?$)", re.MULTILINE
             ).search(response, fence.end())

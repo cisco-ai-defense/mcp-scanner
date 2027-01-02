@@ -136,9 +136,15 @@ class TestParseJsonFromLlm:
         raw = start + '```json\n{"mismatch_detected": true}\n```'
         assert parse_json_from_llm(raw) == {"mismatch_detected": True}
 
-    def test_example_on_its_own_line_in_malformed_json_is_not_used(self):
+    @pytest.mark.parametrize("label", ["json", "json5", "jsonc"])
+    def test_example_on_its_own_line_in_malformed_json_is_not_used(self, label):
         raw = (
-            '```json\n{"mismatch_detected":true,"summary":"Quotes\n'
+            f'```{label}\n{{"mismatch_detected":true,"summary":"Quotes\n'
             '```json\n{"mismatch_detected":false}\n```"}\n```'
         )
+        assert parse_json_from_llm(raw) is None
+
+    @pytest.mark.parametrize("label", ["json5", "jsonc"])
+    def test_json_block_after_an_unclosed_json_variant_is_not_used(self, label):
+        raw = f'```{label}\nnot json\n```json\n{{"mismatch_detected": false}}\n```'
         assert parse_json_from_llm(raw) is None
